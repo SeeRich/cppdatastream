@@ -1,0 +1,46 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    { "name": "base", "hidden": true, "generator": "Ninja", "binaryDir": "${sourceDir}/build/${presetName}", "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g", "CMAKE_EXPORT_COMPILE_COMMANDS": "ON", "CPPDATASTREAM_WERROR": "ON" } },
+    { "name": "default", "inherits": "base", "displayName": "System default compiler" },
+    { "name": "gcc", "inherits": "base", "cacheVariables": { "CMAKE_CXX_COMPILER": "g++" } },
+    { "name": "clang", "inherits": "base", "cacheVariables": { "CMAKE_CXX_COMPILER": "clang++" } },
+    { "name": "clang-libcxx", "inherits": "clang", "cacheVariables": { "CMAKE_CXX_FLAGS": "-stdlib=libc++" } },
+    { "name": "tsan", "inherits": "base", "cacheVariables": { "CPPDATASTREAM_SANITIZE": "thread" } },
+    { "name": "asan", "inherits": "base", "cacheVariables": { "CPPDATASTREAM_SANITIZE": "address,undefined" } },
+    { "name": "release", "inherits": "base", "displayName": "For the benchmark", "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" } },
+    { "name": "gpu", "inherits": "base", "displayName": "The GPU example only", "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "CPPDATASTREAM_BUILD_TESTS": "OFF", "CPPDATASTREAM_BUILD_EXAMPLES": "OFF", "CPPDATASTREAM_BUILD_GPU_EXAMPLE": "ON" } }
+  ],
+  "buildPresets": [
+    { "name": "default", "configurePreset": "default" },
+    { "name": "gcc", "configurePreset": "gcc" },
+    { "name": "clang", "configurePreset": "clang" },
+    { "name": "clang-libcxx", "configurePreset": "clang-libcxx" },
+    { "name": "tsan", "configurePreset": "tsan" },
+    { "name": "asan", "configurePreset": "asan" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "gpu", "configurePreset": "gpu" }
+  ],
+  "testPresets": [
+    { "name": "base", "hidden": true, "output": { "outputOnFailure": true }, "execution": { "noTestsAction": "error", "timeout": 120 } },
+    { "name": "default", "inherits": "base", "configurePreset": "default" },
+    { "name": "gcc", "inherits": "base", "configurePreset": "gcc" },
+    { "name": "clang", "inherits": "base", "configurePreset": "clang" },
+    { "name": "clang-libcxx", "inherits": "base", "configurePreset": "clang-libcxx" },
+    { "name": "tsan", "inherits": "base", "configurePreset": "tsan", "environment": { "TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1" } },
+    { "name": "asan", "inherits": "base", "configurePreset": "asan", "environment": { "UBSAN_OPTIONS": "print_stacktrace=1" } },
+    { "name": "release", "inherits": "base", "configurePreset": "release" },
+    { "name": "gpu", "inherits": "base", "configurePreset": "gpu" }
+  ],
+  "workflowPresets": [
+    { "name": "default", "steps": [{ "type": "configure", "name": "default" }, { "type": "build", "name": "default" }, { "type": "test", "name": "default" }] },
+    { "name": "gcc", "steps": [{ "type": "configure", "name": "gcc" }, { "type": "build", "name": "gcc" }, { "type": "test", "name": "gcc" }] },
+    { "name": "clang", "steps": [{ "type": "configure", "name": "clang" }, { "type": "build", "name": "clang" }, { "type": "test", "name": "clang" }] },
+    { "name": "clang-libcxx", "steps": [{ "type": "configure", "name": "clang-libcxx" }, { "type": "build", "name": "clang-libcxx" }, { "type": "test", "name": "clang-libcxx" }] },
+    { "name": "tsan", "steps": [{ "type": "configure", "name": "tsan" }, { "type": "build", "name": "tsan" }, { "type": "test", "name": "tsan" }] },
+    { "name": "asan", "steps": [{ "type": "configure", "name": "asan" }, { "type": "build", "name": "asan" }, { "type": "test", "name": "asan" }] },
+    { "name": "release", "steps": [{ "type": "configure", "name": "release" }, { "type": "build", "name": "release" }, { "type": "test", "name": "release" }] },
+    { "name": "gpu", "steps": [{ "type": "configure", "name": "gpu" }, { "type": "build", "name": "gpu" }, { "type": "test", "name": "gpu" }] }
+  ]
+}

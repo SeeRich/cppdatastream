@@ -1,5 +1,2 @@
 build/
-deps/
-venv/
-install/
-conan/home/
+.venv/

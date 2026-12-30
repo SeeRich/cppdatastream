@@ -1,50 +1,54 @@
-# Only 3.10 is required for consumers
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.25)
+file(STRINGS include/cppdatastream/cppdatastream.hpp version REGEX "^#define CPPDATASTREAM_VERSION ")
+string(REGEX MATCH "[0-9.]+" version "${version}")
+project(cppdatastream VERSION ${version} LANGUAGES CXX)
 
-# Define the project
-project(cppdatastream VERSION 0.2.1 LANGUAGES CXX)
-set(CPPDATASTREAM_VERSION ${PROJECT_VERSION} CACHE INTERNAL "cppdatastream version")
-message(STATUS "cppdatastream version: ${CPPDATASTREAM_VERSION}")
-
-# C++17 is required to consume the "library", C++20 is required for development/examples
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-include(GNUInstallDirs)
-
-# Main header-only library
+# The library: headers only, no dependencies besides threads.
+find_package(Threads REQUIRED)
 add_library(cppdatastream INTERFACE)
-target_compile_definitions(cppdatastream INTERFACE CPPDATASTREAM_VERSION="${CPPDATASTREAM_VERSION}")
+add_library(cppdatastream::cppdatastream ALIAS cppdatastream)
 target_include_directories(cppdatastream INTERFACE
-    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
-    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include/cppdatastream>
-    $<INSTALL_INTERFACE:include>
-    $<INSTALL_INTERFACE:include/cppdatastream>
-)
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+target_compile_features(cppdatastream INTERFACE cxx_std_20)
+target_link_libraries(cppdatastream INTERFACE Threads::Threads)
 
-# Are we the top-level project?
-# If so, we setup development settings
-set(IS_TOP_LEVEL_PROJECT FALSE)
-if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
-    set(IS_TOP_LEVEL_PROJECT TRUE)
+# Everything below is for developing the library itself.
+option(CPPDATASTREAM_BUILD_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
+option(CPPDATASTREAM_BUILD_EXAMPLES "Build the examples and the benchmark" ${PROJECT_IS_TOP_LEVEL})
+option(CPPDATASTREAM_BUILD_GPU_EXAMPLE "Build the GPU example, which downloads more dependencies" OFF)
+option(CPPDATASTREAM_WERROR "Treat warnings as errors" OFF)
+set(CPPDATASTREAM_SANITIZE "" CACHE STRING "Sanitizers to build with, for example thread or address,undefined")
 
-    # Much newer cmake is required for development
-    cmake_minimum_required(VERSION 3.30)
-    
-    set(CMAKE_CXX_STANDARD 20)
-    set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
-    set(CMAKE_CXX_STANDARD_REQUIRED ON)
-    set(CMAKE_CXX_EXTENSIONS OFF)
-    set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-    set(CMAKE_COMPILE_WARNING_AS_ERROR ON)
-    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION $<$<CONFIG:Debug>,ON, OFF>)    
+if(NOT (CPPDATASTREAM_BUILD_TESTS OR CPPDATASTREAM_BUILD_EXAMPLES OR CPPDATASTREAM_BUILD_GPU_EXAMPLE))
+  return()
 endif()
 
-if(IS_TOP_LEVEL_PROJECT)
-    add_subdirectory(src/common)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(CPPDATASTREAM_SANITIZE)  # before the dependencies, so that they are instrumented too
+  add_compile_options(-fsanitize=${CPPDATASTREAM_SANITIZE} -fno-sanitize-recover=all -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=${CPPDATASTREAM_SANITIZE})
 endif()
 
-if(BUILD_EXAMPLES AND IS_TOP_LEVEL_PROJECT)
-    add_subdirectory(src/examples)
+include(cmake/Dependencies.cmake)
+
+add_library(cppdatastream_dev INTERFACE)
+target_link_libraries(cppdatastream_dev INTERFACE cppdatastream::cppdatastream)
+if(MSVC)
+  target_compile_options(cppdatastream_dev INTERFACE /W4 /permissive- $<$<BOOL:${CPPDATASTREAM_WERROR}>:/WX>)
+else()
+  target_compile_options(cppdatastream_dev INTERFACE
+    -Wall -Wextra -Wpedantic -Wshadow -Wconversion $<$<BOOL:${CPPDATASTREAM_WERROR}>:-Werror>)
+endif()
+
+enable_testing()
+if(CPPDATASTREAM_BUILD_TESTS)
+  add_subdirectory(tests)
+endif()
+if(CPPDATASTREAM_BUILD_EXAMPLES)
+  add_subdirectory(examples)
+  add_subdirectory(benchmarks)
+endif()
+if(CPPDATASTREAM_BUILD_GPU_EXAMPLE)
+  add_subdirectory(examples/gpu_fft)
 endif()

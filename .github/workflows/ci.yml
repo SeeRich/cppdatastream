@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.preset }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Pinned, because ubuntu-latest changes its compilers with every new release. The images
+        # come with them: 26.04 has g++ 15 and clang 21, 24.04 has g++ 13 and clang 18.
+        os: [ubuntu-26.04]
+        preset: [gcc, clang, clang-libcxx, tsan, asan]
+        include:
+          - { os: ubuntu-24.04, preset: gcc }
+          - { os: ubuntu-24.04, preset: clang }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install libc++
+        if: matrix.preset == 'clang-libcxx'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libc++-21-dev libc++abi-21-dev
+      - name: Versions
+        run: cmake --version && ninja --version && g++ --version && clang++ --version
+      - name: Configure, build, test
+        run: cmake --workflow --preset ${{ matrix.preset }}
+      - name: Build as a FetchContent dependency
+        if: matrix.preset == 'gcc'
+        run: |
+          cmake -S tests/consumer -B build/consumer -G Ninja -DFETCHCONTENT_SOURCE_DIR_CPPDATASTREAM="$PWD"
+          cmake --build build/consumer
+          ./build/consumer/consumer
+
+  gpu-example:
+    # The runners have no GPU. Mesa's lavapipe runs Vulkan on the CPU.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install a software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+      - name: Configure, build, test
+        run: cmake --workflow --preset gpu
+
+  format:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: clang-format
+        run: git ls-files '*.hpp' '*.cpp' | xargs pipx run clang-format==23.1.8 --dry-run --Werror
