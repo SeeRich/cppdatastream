@@ -1,0 +1,21 @@
+# The FFT of the GPU example. There is no mature FFT library for wgpu in C++, so this crate makes one from
+# Rust available there. CMake builds it.
+[package]
+name = "fft"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+# FFT kernels on CubeCL, the compute layer of the Burn framework, here on top of wgpu.
+cubecl = { version = "0.11", default-features = false, features = ["std", "stdlib", "wgpu"] }
+cubek-fft = { version = "0.3", default-features = false, features = ["std"] }
+# Generates the C++ side.
+cxx = "1.0"
+bytemuck = "1"
+pollster = "0.4"
+
+[workspace]
