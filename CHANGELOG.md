@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 (2026-12-30)
+
+- The license names Cole Richardson as the copyright holder.
+
 ## 0.3.0 (2026-12-30)
 
 A redesign around one idea: a graph of stages on plain threads that can be edited while it runs.

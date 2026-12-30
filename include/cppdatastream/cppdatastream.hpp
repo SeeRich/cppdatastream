@@ -8,4 +8,4 @@
 #include "stage.hpp"
 
 /// CMakeLists.txt reads the version from here.
-#define CPPDATASTREAM_VERSION "0.3.0"
+#define CPPDATASTREAM_VERSION "0.3.1"

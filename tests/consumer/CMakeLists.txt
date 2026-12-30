@@ -6,7 +6,7 @@ project(consumer LANGUAGES CXX)
 include(FetchContent)
 FetchContent_Declare(cppdatastream
   GIT_REPOSITORY https://github.com/SeeRich/cppdatastream.git
-  GIT_TAG v0.3.0)
+  GIT_TAG v0.3.1)
 FetchContent_MakeAvailable(cppdatastream)
 
 add_executable(consumer main.cpp other.cpp)

@@ -61,7 +61,7 @@ int main()
 include(FetchContent)
 FetchContent_Declare(cppdatastream
   GIT_REPOSITORY https://github.com/SeeRich/cppdatastream.git
-  GIT_TAG v0.3.0)
+  GIT_TAG v0.3.1)
 FetchContent_MakeAvailable(cppdatastream)
 
 target_link_libraries(your_target PRIVATE cppdatastream::cppdatastream)
