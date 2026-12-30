@@ -42,7 +42,7 @@ public:
     using In = typename S::In;
     using Out = typename detail::StageTraits<S>::Out;
 
-    /// @brief Identifies the node, for example in a Snapshot.
+    /// @brief Identifies the node in a Snapshot.
     [[nodiscard]] NodeId id() const noexcept { return _id; }
 
 private:
@@ -61,7 +61,7 @@ public:
     using Object = S;
     using Out = typename S::Out;
 
-    /// @brief Identifies the node, for example in a Snapshot.
+    /// @brief Identifies the node in a Snapshot.
     [[nodiscard]] NodeId id() const noexcept { return _id; }
 
 private:
@@ -72,11 +72,7 @@ private:
     NodeId _id;
 };
 
-/// @brief Lets application threads push blocks into a pipeline. Made by Pipeline::inlet().
-///
-/// Pushing runs inline stages connected to the inlet on the calling thread and waits while a
-/// queue is full. Destroying the inlet ends its stream, and so does Pipeline::remove(), which also
-/// takes it out of the graph.
+/// @brief Lets application threads push blocks into a pipeline. Destroying it ends its stream.
 template <typename T>
 class Inlet
 {
@@ -99,14 +95,12 @@ public:
 
     ~Inlet() { finish(); }
 
-    /// @brief Identifies the node, for example in a Snapshot.
+    /// @brief Identifies the node in a Snapshot.
     [[nodiscard]] NodeId id() const noexcept { return _id; }
 
-    /// @brief Sends a value or a Block into the pipeline. Returns false if the pipeline has stopped or the
-    /// inlet was finished or removed.
+    /// @brief Sends a value or a Block. Returns false once the pipeline has stopped or the inlet has ended.
     ///
-    /// Before the pipeline starts nothing takes blocks out of the queues, so do not push more than
-    /// they hold.
+    /// Waits while a queue is full. Nothing empties the queues before start().
     [[nodiscard]] bool push(Block<T> block)
     {
         if(!_unit || _core->stopped->load(std::memory_order_acquire))
@@ -126,7 +120,7 @@ public:
         return pushed;
     }
 
-    /// @brief Ends the stream of this inlet.
+    /// @brief Ends the stream.
     void finish()
     {
         if(_unit)
@@ -153,24 +147,23 @@ class EditError : public std::logic_error
 public:
     enum class Reason
     {
-        /// The node was removed, or belongs to another pipeline.
+        /// Removed, or part of another pipeline.
         UnknownNode,
-        /// The two nodes are already connected (or would be connected twice after the edit).
+        /// They are connected already, or would be twice.
         AlreadyConnected,
         /// There is no such connection.
         NotConnected,
-        /// The connection would close a loop.
+        /// It would close a loop.
         Cycle,
-        /// The stage runs inline, so it can have only one upstream.
+        /// An inline stage can have only one upstream.
         InlineFanIn,
-        /// The stage to insert already has connections of its own.
+        /// The new stage already has connections.
         NotFresh,
-        /// Removing the stage would connect neighbours of different types. Use Pipeline::replace(),
-        /// or disconnect it first.
+        /// The neighbours have different types. Use replace() or disconnect().
         TypeMismatch,
-        /// The node's stream has already ended.
+        /// The stream of the node has ended.
         Ended,
-        /// Stage code cannot edit or wait for the pipeline it runs in. Do it from another thread.
+        /// Stage code cannot edit or wait for its own pipeline.
         CalledFromStage,
     };
 
@@ -221,9 +214,9 @@ private:
 /// @brief The state of a queue in a Snapshot.
 struct QueueInfo
 {
-    /// Blocks waiting in it, including those the stage is working on.
+    /// Blocks waiting or being processed.
     std::size_t queued{0};
-    /// How many it can hold.
+    /// The most it can hold.
     std::size_t capacity{0};
     /// Whether it drops blocks when it is full.
     bool lossy{false};
@@ -236,18 +229,18 @@ struct EdgeInfo
 {
     /// The downstream stage.
     NodeId to{0};
-    /// The queue in between, unless the downstream stage runs inline.
+    /// Empty if the downstream stage runs inline.
     std::optional<QueueInfo> queue;
 };
 
 /// @brief One source, stage or inlet in a Snapshot.
 struct NodeInfo
 {
-    /// The same as id() of its handle.
+    /// Same as id() of its handle.
     NodeId id{0};
     /// The name it was added with.
     std::string name;
-    /// The node whose thread it runs on: itself, or the one it runs inline below.
+    /// The node whose thread it runs on. Itself, unless it runs inline.
     NodeId thread{0};
     /// Blocks received so far.
     std::uint64_t blocksIn{0};
@@ -257,13 +250,13 @@ struct NodeInfo
     std::vector<EdgeInfo> edges;
 };
 
-/// @brief A picture of a Pipeline. `<<` prints it as text.
+/// @brief The graph at one moment. `<<` prints it.
 struct Snapshot
 {
-    /// Every node, in the order they were added.
+    /// In the order they were added.
     std::vector<NodeInfo> nodes;
 
-    /// @brief The node behind a handle, by its id(). Null if it is not in the graph.
+    /// @brief Finds a node by its id. Null if it is not in the graph.
     [[nodiscard]] const NodeInfo* node(NodeId id) const
     {
         const auto found =
@@ -294,18 +287,8 @@ struct Snapshot
 
 /// @brief A graph of sources and stages, and the threads that run it.
 ///
-/// The same methods build the graph and change it while it runs. An edit takes effect between two
-/// blocks: it pauses the thread it concerns (its upstreams just see a queue filling up), changes
-/// the connections, and lets it continue. No block is lost, duplicated or reordered.
-///
-/// All methods are thread-safe, so a pipeline can be shared with a control thread or a GUI. Edits
-/// wait for the stage they concern to finish its current block, and for one another. Stage code
-/// cannot edit the pipeline it runs in, because it would wait for itself, but it may call stop() and
-/// snapshot(), and it may use other pipelines. (If their stages edit this one in turn, they can end up
-/// waiting for each other.)
-///
-/// Destroying a pipeline stops it and waits for its threads. Only stage code that drops the last
-/// reference to its own pipeline does not wait.
+/// Any thread can edit it while it runs, except its own stage code. Edits take effect between two blocks and
+/// never lose, duplicate or reorder any. Destroying it stops it and waits for its threads.
 class Pipeline
 {
 public:
@@ -323,8 +306,7 @@ public:
         for(auto& thread : _threads) thread.handle.detach();
     }
 
-    /// @brief Adds a source. It gets its own thread, which starts with the pipeline, or as soon as
-    /// the source is connected if the pipeline already runs.
+    /// @brief Adds a source with its own thread. In a running pipeline it starts when it is connected.
     template <typename S>
     SourceNode<S> source(std::string name, S source)
     {
@@ -336,24 +318,21 @@ public:
         return SourceNode<S>(id);
     }
 
-    /// @brief Adds a stage that runs on its own thread. It may have several upstreams.
+    /// @brief Adds a stage with its own thread. It can have several upstreams.
     template <typename S>
     Node<S> stage(std::string name, S stage)
     {
         return addStage(std::move(name), std::move(stage), Kind::Stage);
     }
 
-    /// @brief Adds a stage that runs on the thread of its upstream, as a direct call without a
-    /// queue. That is cheaper than a thread for light work. It can have only one upstream. If it
-    /// relies on idle(), do not connect it directly to an Inlet.
+    /// @brief Adds a stage that its upstream calls directly, without a thread or queue. It can have one upstream.
     template <typename S>
     Node<S> inlineStage(std::string name, S stage)
     {
         return addStage(std::move(name), std::move(stage), Kind::Inline);
     }
 
-    /// @brief Adds an entry point for blocks pushed by application threads. Connect it like a source.
-    /// Its stream ends, and wait() can return, when the Inlet is finished or destroyed.
+    /// @brief Adds an entry point for blocks from application threads. Connect it like a source.
     template <typename T>
     [[nodiscard]] Inlet<T> inlet(std::string name)
     {
@@ -363,10 +342,7 @@ public:
         return Inlet<T>(add(id, std::move(name), Kind::Inlet, std::move(body), std::move(counters)), _core);
     }
 
-    /// @brief Sends the blocks of `from` to `to`, in addition to wherever they go already.
-    ///
-    /// `from` is a SourceNode, a Node or an Inlet. The types are checked at compile time. The queue
-    /// is ignored if `to` runs inline.
+    /// @brief Sends the blocks of `from` to `to`, too. The queue is ignored if `to` runs inline.
     template <typename From, typename To>
         requires std::same_as<typename From::Out, typename To::In>
     void connect(const From& from, const To& to, Queue queue = {})
@@ -391,13 +367,7 @@ public:
             spawn(unit);
     }
 
-    /// @brief Removes a connection. Blocks already on their way still arrive.
-    ///
-    /// Without any upstream, `to` idles until it is connected again or the pipeline ends. But once the
-    /// stream of one of its upstreams has ended, it ends together with the last connection it has left,
-    /// so connect a new upstream before you disconnect the last old one.
-    ///
-    /// A source without connections keeps running, and its blocks are discarded. To end it, use remove().
+    /// @brief Removes a connection. Blocks already queued still arrive.
     template <typename From, typename To>
         requires std::same_as<typename From::Out, typename To::In>
     void disconnect(const From& from, const To& to)
@@ -408,8 +378,7 @@ public:
         release(takeEdge<typename From::Out>(upstream, from.id(), to.id()).edge);
     }
 
-    /// @brief Puts `stage`, which must not have any connections yet, between two connected nodes. Both new
-    /// connections have the kind of Queue the old one had.
+    /// @brief Puts an unconnected stage between two connected nodes. Keeps the settings of the queue.
     template <typename From, typename S, typename To>
         requires std::same_as<typename From::Out, typename Node<S>::In> &&
                  std::same_as<typename From::Out, typename Node<S>::Out> &&
@@ -428,12 +397,9 @@ public:
         attach<T>(upstream, from.id(), taken.index, stage.id(), target, queue);
     }
 
-    /// @brief Takes a stage out and returns it. Its upstreams are connected to its downstreams instead.
+    /// @brief Takes a stage out, connects its neighbours to each other, and returns it.
     ///
-    /// If the stage sits between others, its input and output types must therefore be the same. Such a
-    /// connection is lossy if one of the two it replaces was. Blocks already queued for the stage are
-    /// processed first, on the calling thread, then its finish() pushes whatever it still holds. Before
-    /// the pipeline is started, all of that has to fit into the queues behind the stage.
+    /// Before that, the calling thread lets it process what is queued for it.
     template <typename S>
     S remove(const Node<S>& stage)
     {
@@ -455,10 +421,7 @@ public:
         return std::move(*extracted.stage);
     }
 
-    /// @brief Takes a source out and returns it, after its finish() has pushed whatever it still holds.
-    ///
-    /// That is not the end of the stream for the stages behind it. They idle until they are connected
-    /// again or the pipeline ends.
+    /// @brief Takes a source out and returns it. The stages behind it wait for a new upstream.
     template <typename S>
     S remove(const SourceNode<S>& source)
     {
@@ -467,8 +430,7 @@ public:
         return std::move(*static_cast<S*>(body->tree().object(source.id())));
     }
 
-    /// @brief Takes an inlet out, which accepts no more blocks then. For the stages behind it, that is like
-    /// removing a source.
+    /// @brief Takes an inlet out, like a source. It accepts no more blocks.
     template <typename T>
     void remove(const Inlet<T>& inlet)
     {
@@ -476,9 +438,7 @@ public:
         extractFirst<T>(inlet.id());
     }
 
-    /// @brief Puts `next`, which must not have any connections yet, in the place of `old`, and
-    /// returns `old`'s stage. `old` first processes everything queued for it, as in remove(). Like
-    /// insert(), this needs a stream that has not ended yet.
+    /// @brief Puts an unconnected stage in the place of `old`. Otherwise like remove().
     template <typename A, typename B>
         requires std::same_as<typename Node<A>::In, typename Node<B>::In> &&
                  std::same_as<typename Node<A>::Out, typename Node<B>::Out>
@@ -505,8 +465,7 @@ public:
         return std::move(*extracted.stage);
     }
 
-    /// @brief Runs `f` on a source or stage between two blocks, for example to change a parameter or
-    /// to read a result. Also works before the start and after the end.
+    /// @brief Calls `f` with a source or stage between two blocks, to read or change its state. Works at any time.
     template <typename N, typename F>
     auto with(const N& node, F&& f)
     {
@@ -518,10 +477,7 @@ public:
         return std::invoke(std::forward<F>(f), object);
     }
 
-    /// @brief Starts every thread. Does nothing if that has happened before: a pipeline runs once, so
-    /// build a new one to run again.
-    ///
-    /// If a thread cannot be started, that is a failure of its stage, which wait() reports.
+    /// @brief Starts all threads. A pipeline runs only once.
     void start()
     {
         const auto lock = lockGraph();
@@ -532,15 +488,10 @@ public:
                 spawn(entry.unit);
     }
 
-    /// @brief Asks every source to stop. Returns at once; blocks already in the pipeline are still
-    /// processed. Use wait() to wait for the end. May be called from stage code.
+    /// @brief Asks all sources to stop, and returns at once. Blocks in the pipeline are still processed.
     void stop() { _core->stop(); }
 
-    /// @brief Waits until the stream has ended everywhere: every source has finished, every Inlet
-    /// was finished or destroyed, and everything in flight was processed. Returns at once if the
-    /// pipeline has not been started.
-    ///
-    /// Throws PipelineError if a stage threw.
+    /// @brief Waits until every stream has ended. Throws PipelineError if a stage threw.
     void wait()
     {
         if(detail::StageCode::of(*_core))
@@ -550,8 +501,7 @@ public:
             throw PipelineError(*failure);
     }
 
-    /// @brief The graph after the last edit, with the counters as they are now, for monitoring. Does not
-    /// pause anything or wait for anything, and stage code may call it, too.
+    /// @brief The graph with its current counters. Never waits, and stage code can call it.
     [[nodiscard]] Snapshot snapshot() const
     {
         std::lock_guard lock(_viewMutex);
@@ -590,9 +540,9 @@ private:
     {
         Source,
         Inlet,
-        /// Runs on its own thread.
+        /// Has its own thread.
         Stage,
-        /// Runs on its upstream's thread.
+        /// Runs on the thread of its upstream.
         Inline,
     };
 
@@ -602,7 +552,7 @@ private:
         /// Null if the downstream stage runs inline.
         std::shared_ptr<detail::Ring> queue;
 
-        /// The options of the queue, or the default for a connection that has none.
+        /// The settings of the queue, or the default if there is none.
         Queue options() const { return queue ? Queue(queue->capacity, queue->lossy) : Queue(); }
     };
 
@@ -610,10 +560,10 @@ private:
     {
         std::string name;
         Kind kind;
-        /// The unit whose tree holds this node.
+        /// Has this node in its tree.
         std::shared_ptr<Unit> unit;
         std::shared_ptr<detail::Counters> counters;
-        /// In the same order as the edges of the node itself.
+        /// In the same order as the node's own edges.
         std::vector<EdgeEntry> edges;
     };
 
@@ -623,8 +573,7 @@ private:
         std::thread handle;
     };
 
-    /// Holds the graph lock during an edit. Afterwards, updates the view and wakes wait(), because an
-    /// edit can leave a stage without anything to wait for.
+    /// Locks the graph for an edit. Then updates the view and wakes wait(), which may be done now.
     class Edit
     {
     public:
@@ -657,7 +606,7 @@ private:
         EdgeEntry entry;
     };
 
-    /// Where an edge was taken out of `from`, and what is needed to put another in its place.
+    /// Where an edge was taken out, to put another in its place.
     struct Gap
     {
         NodeId from;
@@ -670,7 +619,7 @@ private:
     struct Extracted
     {
         std::unique_ptr<detail::Body> body;
-        /// In the body.
+        /// Points into the body.
         S* stage;
         std::vector<detail::Edge<typename Node<S>::Out>> edges;
         std::vector<EdgeEntry> entries;
@@ -765,7 +714,7 @@ private:
             refuse(Reason::NotFresh, quote(id) + " already has connections");
     }
 
-    /// Whether the upstreams of a stage can be connected to its downstreams.
+    /// Refuses if the upstreams of a stage cannot be connected to its downstreams.
     void checkBridge(const std::vector<NodeId>& from, NodeId id, bool sameType) const
     {
         for(const auto& edge : entry(id).edges) {
@@ -804,7 +753,7 @@ private:
         return false;
     }
 
-    /// Pauses the unit that holds `id`, unless its stream has ended.
+    /// Pauses the unit of a node. Refuses if its stream has ended.
     Paused pause(NodeId id)
     {
         auto paused = pauseEnded(id);
@@ -813,11 +762,11 @@ private:
         return paused;
     }
 
-    /// Pauses the unit that holds `id`, whether or not its stream has ended.
+    /// Like pause(), but accepts a stream that has ended.
     Paused pauseEnded(NodeId id) { return Paused(entry(id).unit); }
 
-    /// Pauses the units that hold these nodes, upstream first: a unit only gets to the end of its
-    /// batch while everything downstream of it still takes blocks.
+    /// Pauses the units of these nodes, upstream first: a unit cannot finish its batch if a paused one below it
+    /// has a full queue.
     std::vector<Paused> pauseAll(const std::vector<NodeId>& ids)
     {
         std::vector<NodeId> roots;
@@ -836,8 +785,7 @@ private:
         return paused;
     }
 
-    /// Pauses a stage whose upstreams are paused already. Nothing if it is inline below one of them and so
-    /// paused with it.
+    /// Pauses a stage after its upstreams. Nothing if it is inline, and so paused with them.
     std::optional<Paused> pauseBehind(const std::vector<NodeId>& upstreams, NodeId id)
     {
         if(entry(id).kind == Kind::Inline && !upstreams.empty())
@@ -845,7 +793,7 @@ private:
         return pauseEnded(id);
     }
 
-    /// The paused unit that holds this node.
+    /// The paused unit of a node.
     Paused& find(std::vector<Paused>& paused, NodeId id)
     {
         const auto& unit = entry(id).unit;
@@ -854,7 +802,7 @@ private:
 
     void spawn(const std::shared_ptr<Unit>& unit)
     {
-        // The threads of removed stages. They would keep their stacks until they are joined.
+        // Join the threads of removed stages, to free their stacks.
         for(auto thread = _threads.begin(); thread != _threads.end();) {
             if(thread->unit->state() == State::Ended) {
                 thread->handle.join();
@@ -898,7 +846,7 @@ private:
         return edges;
     }
 
-    /// Notes that `id`, and the inline stages below it, are now part of `unit`'s tree.
+    /// Moves a node and the inline stages below it to `unit`.
     void rehost(NodeId id, const std::shared_ptr<Unit>& unit)
     {
         entry(id).unit = unit;
@@ -907,7 +855,7 @@ private:
                 rehost(edge.to, unit);
     }
 
-    /// Puts existing edges among those of `from`, which is paused.
+    /// Inserts existing edges into those of `from`, which is paused.
     template <typename T>
     void splice(Paused& upstream,
                 NodeId from,
@@ -924,10 +872,10 @@ private:
         auto& toEntries = entry(from).edges;
         toEntries.insert(toEntries.begin() + at, entries.begin(), entries.end());
         if(upstream.unit()->state() == State::Ended)
-            _core->finish(upstream.unit()->name, upstream.body());  // its thread will not do that any more
+            _core->finish(upstream.unit()->name, upstream.body());  // its thread is gone
     }
 
-    /// Connects `from` to `to` at a position among `from`'s edges. Both are paused.
+    /// Connects two paused nodes. `index` is the position among the edges of `from`.
     template <typename T>
     void attach(Paused& upstream, NodeId from, std::size_t index, NodeId to, Paused& target, Queue options)
     {
@@ -942,13 +890,13 @@ private:
             detail::Rx<T> rx(edgeEntry.queue, slots);
             if(target.unit()->state() != State::Ended)
                 target.body().addInput(&rx);
-            // Otherwise nobody will read it. It closes here, and what is sent gets discarded.
+            // Otherwise `rx` closes here, and what is sent gets discarded.
             edge.link = detail::Tx<T>(edgeEntry.queue, slots, target.unit()->signal);
         }
         splice<T>(upstream, from, index, single(std::move(edge)), {std::move(edgeEntry)});
     }
 
-    /// Takes the edge from `from` to `to` out of `from`, which is paused.
+    /// Takes the edge to `to` out of `from`, which is paused.
     template <typename T>
     TakenEdge<T> takeEdge(Paused& upstream, NodeId from, NodeId to)
     {
@@ -956,7 +904,7 @@ private:
         const auto found =
             std::find_if(entries.begin(), entries.end(), [to](const EdgeEntry& edge) { return edge.to == to; });
         const auto index = found - entries.begin();
-        // Both lists change together, so an edge has the same position in both.
+        // Both lists have the same order.
         auto& edges = edgesOf<T>(upstream.body(), from);
         TakenEdge<T> taken{static_cast<std::size_t>(index), std::move(edges[static_cast<std::size_t>(index)]), *found};
         edges.erase(edges.begin() + index);
@@ -964,7 +912,7 @@ private:
         return taken;
     }
 
-    /// Lets go of an edge: ends its queue as detached, or gives its inline stage a unit of its own.
+    /// Lets go of an edge: closes its queue, or gives its inline stage a unit of its own.
     template <typename T>
     void release(detail::Edge<T> edge)
     {
@@ -979,8 +927,8 @@ private:
         }
     }
 
-    /// Takes a stage out of the graph, after it has processed everything queued for it. It has to be
-    /// paused before it loses its inputs, or it might take that for the end of the stream.
+    /// Takes a stage out of the graph after it has processed its queues. It is paused first, or it would take
+    /// the loss of its inputs for the end of the stream.
     template <typename S>
     Extracted<S> extract(std::vector<Paused>& paused, std::optional<Paused> own, NodeId id)
     {
@@ -1012,7 +960,7 @@ private:
         return {std::move(body), &node.object(), std::move(node.edges()), std::move(entries), std::move(gaps)};
     }
 
-    /// Takes a node that cannot have an upstream out of the graph: a source or an inlet.
+    /// Takes a source or an inlet out of the graph.
     template <typename Out>
     std::unique_ptr<detail::Body> extractFirst(NodeId id)
     {
@@ -1025,7 +973,7 @@ private:
         return body;
     }
 
-    /// Closes the gaps that a removed stage has left.
+    /// Connects the neighbours of a removed stage.
     template <typename T>
     void bridge(std::vector<Paused>& paused,
                 const std::vector<Gap>& gaps,
@@ -1045,9 +993,8 @@ private:
                           {std::move(entries[i])});
                 continue;
             }
-            // Several upstreams cannot share a queue, and a queue cannot become lossy, so there are new
-            // ones. The old one ends while the downstream is paused, so the downstream will empty it
-            // before it looks at the others.
+            // Upstreams cannot share a queue, and a queue cannot become lossy, so make new ones. The old one
+            // closes while the downstream is paused, so it is emptied first.
             auto target = pauseEnded(to);
             for(const auto& gap : gaps)
                 attach<T>(find(paused, gap.from),
@@ -1073,9 +1020,8 @@ private:
         }
     }
 
-    /// Ends whatever will not end by itself. Once nothing is running, returns true and hands out the
-    /// threads to join. That has to happen under the same lock: a stage added in between would
-    /// never end.
+    /// Ends what will not end by itself. Once nothing runs, returns true and the threads to join. All under one
+    /// lock, because a stage added in between would never end.
     bool settle(std::vector<Thread>& threads)
     {
         std::lock_guard lock(_mutex);
@@ -1091,7 +1037,7 @@ private:
         if(_core->stopped->load(std::memory_order_acquire))
             for(const auto id : running(Kind::Inlet)) finishWithoutThread(*entry(id).unit, *_core);
         if(running(Kind::Source, Kind::Inlet).empty()) {
-            // Edits can leave a stage without an upstream. Nothing will feed it any more.
+            // Nothing will feed a stage without an upstream any more.
             for(const auto& [id, entry] : _nodes) {
                 if(!upstreams(id).empty())
                     continue;
@@ -1107,7 +1053,7 @@ private:
         return true;
     }
 
-    /// Ends a unit that no thread runs: an inlet, or an inline stage without an upstream.
+    /// Ends a unit without a thread: an inlet, or an unconnected inline stage.
     static void finishWithoutThread(Unit& unit, detail::Core& core)
     {
         unit.withSlot([&](detail::Body& body, State& state) {
@@ -1118,14 +1064,14 @@ private:
     }
 
     std::shared_ptr<detail::Core> _core = std::make_shared<detail::Core>();
-    /// Protects everything below except the view. Edits hold it while they wait for a stage.
+    /// Protects everything below except the view. Held while an edit waits for a stage.
     std::mutex _mutex;
     std::map<NodeId, Entry> _nodes;
     std::vector<Thread> _threads;
     bool _started{false};
-    /// Protects the view. Nobody waits for anything while holding it.
+    /// Protects the view. Never held for long.
     mutable std::mutex _viewMutex;
-    /// The nodes as they were after the last edit.
+    /// The nodes after the last edit.
     std::map<NodeId, Entry> _view;
 };
 

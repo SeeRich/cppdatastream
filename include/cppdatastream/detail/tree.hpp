@@ -14,15 +14,12 @@
 #include <utility>
 #include <vector>
 
-/// The nodes that run on one thread: a source or threaded stage plus the inline stages below it.
-///
-/// The tree owns its nodes, so a block passes from a stage to an inline stage by a virtual call:
-/// no lock and no lookup. Edits reach into a paused tree by NodeId. They get untyped pointers back
-/// and cast them to the type in the handle, which is the type the node was created with.
+/// The nodes that run on one thread: a source or threaded stage plus the inline stages below it, which get
+/// blocks by a virtual call. Edits get untyped pointers by NodeId and cast them to the type in the handle.
 
 namespace cppdatastream::detail {
 
-/// A stage that takes longer than this per block hands on each result at once.
+/// A stage that is slower than this per block hands on each result at once.
 inline constexpr std::chrono::microseconds Slow{1};
 
 /// @brief A stage that threw.
@@ -41,25 +38,25 @@ struct Counters
 
 struct Body;
 
-/// @brief Type-independent access to a node and everything inline below it.
+/// @brief Type-independent access to a node and the inline stages below it.
 struct Tree
 {
     virtual ~Tree() = default;
-    /// The object (the source or stage itself) of the node with this id, or null.
+    /// The source or stage with this id, or null.
     virtual void* object(NodeId id) = 0;
     /// The Output of the node with this id, or null.
     virtual void* output(NodeId id) = 0;
-    /// Makes downstream threads notice everything pushed so far.
+    /// Makes everything pushed so far visible downstream.
     virtual void flush() = 0;
     /// Runs the idle() hooks.
     virtual void idle() = 0;
-    /// Runs the root's own finish() hook, unless it is done. The stream goes on for what comes after.
+    /// Runs the finish() hook of the root, once. The stream goes on downstream.
     virtual void finishOwn() = 0;
-    /// Ends the stream here and for whatever comes after.
+    /// Ends the stream here and downstream.
     virtual void finish() = 0;
-    /// Ends every outgoing queue. No hook runs, now or later.
+    /// Ends the outgoing streams without running hooks.
     virtual void close() = 0;
-    /// True once the stream of the root has ended.
+    /// True if the stream of the root has ended.
     virtual bool isDone() const = 0;
 };
 
@@ -68,7 +65,7 @@ template <typename T>
 struct Receiver : Tree
 {
     virtual void receive(Block<T>&& block) = 0;
-    /// Makes this inline stage, which `self` owns, the root of a tree of its own.
+    /// Makes this inline stage, which `self` owns, a root.
     virtual std::unique_ptr<Body> intoBody(std::unique_ptr<Receiver<T>> self) = 0;
 };
 
@@ -154,7 +151,7 @@ public:
                 (*node)->flush();
         }
         if(news) {
-            // One for all queues, because it costs more than the rest of this function.
+            // One for all queues, because it is the expensive part.
             Signal::fence();
             for(auto& edge : edges())
                 if(auto* tx = std::get_if<Tx<Out>>(&edge.link))
@@ -213,7 +210,7 @@ public:
     Object& object() { return _object; }
 
 protected:
-    /// Runs a hook. Turns whatever it throws, and failures of inline stages below, into a Failure.
+    /// Runs a hook. What it throws, or an inline stage below, becomes a Failure.
     template <typename F>
     auto hook(F&& f)
     {
@@ -227,7 +224,7 @@ protected:
                 return result;
             }
         } catch(const Failure&) {
-            throw;  // from an inline stage, which has put its own name on it
+            throw;  // from an inline stage, with its name
         } catch(...) {
             throw Failure{_name, std::current_exception()};
         }
@@ -261,7 +258,7 @@ protected:
     Object _object;
     Output<Out> _out;
     std::uint64_t _received{0};
-    /// finish() has run, or something failed. No hook is called any more, wherever edits move this node.
+    /// The stream has ended or failed. No more hooks are called.
     bool _done{false};
 
 private:
@@ -270,18 +267,18 @@ private:
     std::shared_ptr<Counters> _counters;
 };
 
-/// What a call to Body::step() achieved.
+/// What Body::step() achieved.
 enum class Step
 {
-    /// It did something; call it again.
+    /// Call it again.
     Progress,
-    /// There is nothing to do until isReady().
+    /// Nothing to do until isReady().
     Idle,
-    /// The stream ended and every hook has run.
+    /// The stream has ended and all hooks have run.
     Ended,
 };
 
-/// @brief Everything one thread owns: a tree and, for stages, its input queues.
+/// @brief What one thread runs: a tree and, for a stage, its input queues.
 struct Body
 {
     virtual ~Body() = default;
@@ -290,16 +287,16 @@ struct Body
     virtual Step step() = 0;
     /// True if step() has something to do.
     virtual bool isReady() const = 0;
-    /// Discards what is queued for this body.
+    /// Discards what is queued.
     virtual void dropInputs() {}
 
-    /// Adds an input queue: moves from an Rx of this stage's input type.
+    /// Adds an input queue, moved from an Rx<In>.
     virtual void addInput(void* /*rx*/) { assert(false && "only stages have inputs"); }
 
-    /// Says that nobody will connect another input: the stage ends when those it has are empty.
+    /// Says that there will be no more inputs, so the stage can end.
     virtual void end() { assert(false && "only stages have inputs"); }
 
-    /// Gives up the tree of a stage: a Receiver of its input type that the caller must delete.
+    /// Gives up the tree of a stage: a Receiver<In> that the caller must delete.
     virtual void* releaseReceiver()
     {
         assert(false && "only stages run inline");
@@ -393,8 +390,7 @@ public:
         const auto receive = [this](Block<In> block) { node->receive(std::move(block)); };
         const auto start = std::chrono::steady_clock::now();
         std::size_t taken = 0;
-        // Ended inputs first, one after the other, oldest first: after an edit, what was sent before
-        // it comes before what is sent after it, even if that takes another way.
+        // Closed inputs first, oldest first. That keeps the order when an edit moves a stream to a new queue.
         for(auto& input : _inputs)
             if(taken == 0 && input.isClosed())
                 taken = input.drain(_batch, receive);
@@ -436,7 +432,7 @@ public:
 
     void* releaseReceiver() override { return static_cast<Receiver<In>*>(node.release()); }
 
-    /// @brief Processes everything that is queued and drops the inputs, which have all been closed.
+    /// @brief Processes what is left in the inputs, which are closed, and drops them.
     void drain()
     {
         for(auto& input : std::exchange(_inputs, {}))
@@ -448,12 +444,11 @@ public:
 private:
     /// Oldest first.
     std::vector<Rx<In>> _inputs;
-    /// The input whose turn it is.
+    /// The input to start with.
     std::size_t _turn{0};
-    /// Blocks to take from an input before the next one gets its turn and results are handed on.
+    /// Blocks to take from an input at a time.
     std::size_t _batch{BatchSize};
-    /// This stage ends with its last input, because the stream of an input has ended (rather than
-    /// having been disconnected) or because there will be no more inputs.
+    /// Ends with its last input: the stream of one has ended, or there will be no more.
     bool _finished{false};
 };
 
@@ -468,7 +463,7 @@ std::unique_ptr<Body> StageNode<S>::intoBody(std::unique_ptr<Receiver<In>> self)
 struct InletObject
 {};
 
-/// @brief The body behind an Inlet. No thread runs it: pushes run on the caller's.
+/// @brief The body of an Inlet. It has no thread, because pushes run on the caller's.
 template <typename T>
 struct InletBody final : Body
 {

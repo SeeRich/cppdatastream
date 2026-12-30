@@ -17,8 +17,7 @@ namespace cppdatastream::detail {
 
 class Core;
 
-/// @brief Marks this thread as running stage code of a pipeline. Editing that pipeline from there would
-/// wait for itself.
+/// @brief Marks this thread as running stage code of a pipeline, which must not edit that pipeline.
 class StageCode
 {
 public:
@@ -29,7 +28,7 @@ public:
 
     ~StageCode() { innermost() = _outer; }
 
-    /// True if this thread is running stage code of this pipeline, maybe by way of another one's.
+    /// True if this thread runs stage code of this pipeline, perhaps through another one.
     static bool of(const Core& core)
     {
         for(const auto* marker = innermost(); marker != nullptr; marker = marker->_outer)
@@ -49,7 +48,7 @@ private:
     const StageCode* _outer;
 };
 
-/// @brief Runs stage code. Returns what it threw, if anything.
+/// @brief Runs stage code and returns what it threw, if anything.
 template <typename F>
 std::optional<Failure> guarded(const std::string& name, F&& f)
 {
@@ -70,7 +69,7 @@ public:
     /// Tells sources and inlets to end.
     const std::shared_ptr<std::atomic<bool>> stopped = std::make_shared<std::atomic<bool>>(false);
 
-    /// Records that something wait() cares about happened: a unit ended, an edit, a stop.
+    /// Reports a change that wait() may care about.
     void event()
     {
         {
@@ -98,7 +97,7 @@ public:
         event();
     }
 
-    /// Records a failure (the first one is kept) and stops the pipeline.
+    /// Stops the pipeline. Only the first failure is kept.
     void fail(Failure failure)
     {
         {
@@ -115,7 +114,7 @@ public:
         return _failure;
     }
 
-    /// Runs stage code on a thread that is not the stage's own.
+    /// Runs stage code on a thread that is not its own.
     template <typename F>
     std::optional<Failure> runHere(const std::string& name, F&& f) const
     {
@@ -123,15 +122,14 @@ public:
         return guarded(name, std::forward<F>(f));
     }
 
-    /// Ends the stream of a body that no thread runs.
+    /// Ends the stream of a body without a thread.
     void finish(const std::string& name, Body& body)
     {
         if(auto failure = runHere(name, [&] { body.tree().finish(); }))
             giveUp(body, std::move(*failure));
     }
 
-    /// Ends a body after a failure: runs no more hooks, ends the stream for whatever comes after it, and
-    /// drops what is queued for it.
+    /// Ends a body after a failure. No more hooks run.
     void giveUp(Body& body, Failure failure)
     {
         fail(std::move(failure));
@@ -152,16 +150,15 @@ enum class State
     /// No thread yet.
     New,
     Running,
-    /// The stream ended, or the unit was taken out of the pipeline.
+    /// The stream has ended, or an edit took the unit out.
     Ended,
 };
 
 class Paused;
 
-/// @brief A Body together with the means to run it on a thread and to borrow it back.
+/// @brief A Body, and the means to run it on a thread or to borrow it for an edit.
 ///
-/// The body sits in the slot whenever its thread is not running it: before the start, after the
-/// end, and while an edit has it. That is why building and editing a pipeline are the same code.
+/// The body is here whenever its thread is not running it, so building and editing are the same code.
 class Unit
 {
 public:
@@ -169,10 +166,10 @@ public:
         : root(rootId), name(std::move(rootName)), _body(std::move(body))
     {}
 
-    /// The node at the root of the tree. It never changes.
+    /// The root of the tree. It never changes.
     const NodeId root;
     const std::string name;
-    /// The thread of this unit sleeps on this.
+    /// What the thread sleeps on.
     const std::shared_ptr<Signal> signal = std::make_shared<Signal>();
 
     State state()
@@ -225,8 +222,7 @@ public:
         }
     }
 
-    /// Runs `f(body, state)` in place, without taking the body out. For units that no thread runs. Waits
-    /// while an edit has the body. Does nothing if the stream has ended.
+    /// Runs `f(body, state)` in place, unless the stream has ended. For units without a thread.
     template <typename F>
     void withSlot(F&& f)
     {
@@ -239,30 +235,28 @@ public:
 private:
     friend class Paused;
 
-    /// Waits until the body is available and takes it. Null if the edit ended this unit.
+    /// Waits until no edit has the body, and takes it. Null if the edit ended this unit.
     std::unique_ptr<Body> resume(std::unique_lock<std::mutex>& lock)
     {
         _changed.wait(lock, [&] { return !_paused; });
         return _state == State::Ended ? nullptr : std::move(_body);
     }
 
-    /// Mirrors `_paused` for a check that costs one relaxed load.
+    /// Mirrors `_paused`, for a cheap check.
     std::atomic<bool> _pause{false};
     std::mutex _mutex;
     std::condition_variable _changed;
     std::unique_ptr<Body> _body;
-    /// Somebody wants the body, or has it.
+    /// An edit wants the body, or has it.
     bool _paused{false};
     State _state{State::New};
 };
 
-/// @brief A body taken out of its Unit. Goes back when this is destroyed.
+/// @brief A body borrowed from its Unit until this is destroyed.
 class Paused
 {
 public:
-    /// Waits for the unit's thread to reach the end of the current batch.
-    ///
-    /// Callers hold the graph lock, so only one edit asks for a body at a time.
+    /// Waits for the end of the batch. Callers hold the graph lock, so there is one edit at a time.
     explicit Paused(std::shared_ptr<Unit> unit) : _unit(std::move(unit))
     {
         std::unique_lock lock(_unit->_mutex);
@@ -295,7 +289,7 @@ public:
 
     const std::shared_ptr<Unit>& unit() const { return _unit; }
 
-    /// Takes the body for good and ends the unit's thread, if it has one.
+    /// Keeps the body for good and ends the unit.
     std::unique_ptr<Body> retire()
     {
         _unit->setState(State::Ended);

@@ -19,18 +19,16 @@ namespace detail {
 struct Ring;
 }
 
-/// @brief How the queue on a connection between two threads behaves. By default it is blocking and holds
-/// 64 blocks. The most it can hold is 2^24, and Pipeline::connect() throws std::length_error above that.
+/// @brief Settings of the queue between two threads. By default it blocks and holds 64 blocks; the maximum is 2^24.
 class Queue
 {
 public:
     Queue() = default;
 
-    /// @brief Holds up to `capacity` blocks. When it is full, the upstream thread waits.
+    /// @brief The upstream waits while `capacity` blocks are queued.
     static Queue blocking(std::size_t capacity) { return {capacity, false}; }
 
-    /// @brief Holds up to `capacity` blocks. When it is full, new blocks are dropped and counted, so
-    /// a slow reader never holds the pipeline up. Meant for monitors and displays.
+    /// @brief New blocks are dropped and counted while `capacity` are queued. For displays.
     static Queue lossy(std::size_t capacity) { return {capacity, true}; }
 
 private:
@@ -45,29 +43,26 @@ private:
 
 namespace detail {
 
-/// Blocks handed from one thread to the other at a time, if the stage is fast enough. Every
-/// hand-over costs cache misses on both sides.
+/// Blocks handed over at a time while the stage is fast. Each hand-over costs cache misses.
 inline constexpr std::size_t BatchSize = 16;
 
-// Not std::hardware_destructive_interference_size: its value may differ between compiler flags,
-// which would change the layout of these types.
+// Not std::hardware_destructive_interference_size, which may change with compiler flags.
 inline constexpr std::size_t CacheLine = 64;
 
-/// @brief Why a queue will not receive any more blocks.
+/// @brief Why a queue was closed.
 enum class End : std::uint8_t
 {
-    /// It is still open.
+    /// Still open.
     None,
-    /// The upstream reached the end of its stream.
+    /// The stream ended.
     Finished,
-    /// The edge was removed by an edit. The stream goes on elsewhere.
+    /// An edit removed the edge. The stream goes on elsewhere.
     Detached,
 };
 
-/// @brief The bounded queue behind every edge that crosses threads: one producer, one consumer.
+/// @brief The state of a queue with one producer and one consumer.
 ///
-/// The blocks are kept apart from it, because it is also what a snapshot reads the counters from,
-/// possibly long after the last block.
+/// Separate from the blocks, because the view for snapshots keeps it alive.
 struct Ring
 {
     explicit Ring(Queue queue)
@@ -80,14 +75,14 @@ struct Ring
     std::atomic<End> end{End::None};
     std::atomic<bool> receiverGone{false};
 
-    /// Blocks pushed so far. Written by the producer only.
+    /// Blocks pushed. Written by the producer only.
     alignas(CacheLine) std::atomic<std::uint64_t> tail{0};
     std::atomic<std::uint64_t> dropped{0};
 
-    /// Blocks taken so far. Written by the consumer only.
+    /// Blocks taken. Written by the consumer only.
     alignas(CacheLine) std::atomic<std::uint64_t> head{0};
 
-    /// Wakes the producer when there is room again.
+    /// Wakes the producer when there is room.
     alignas(CacheLine) Signal room;
 
     std::size_t queued() const
@@ -107,7 +102,7 @@ private:
     }
 };
 
-/// @brief The blocks in a Ring. Freed, with whatever is left in it, once both ends are gone.
+/// @brief The blocks in a Ring. Freed once both ends are gone.
 template <typename T>
 struct Slot
 {
@@ -117,12 +112,12 @@ struct Slot
 template <typename T>
 using Slots = std::shared_ptr<Slot<T>[]>;
 
-/// @brief The upstream end of an edge.
+/// @brief The producer's end.
 template <typename T>
 class Tx
 {
 public:
-    /// `data` wakes the consuming thread.
+    /// `data` wakes the consumer.
     Tx(std::shared_ptr<Ring> ring, Slots<T> slots, std::shared_ptr<Signal> data)
         : _ring(std::move(ring)),
           _slots(std::move(slots)),
@@ -150,8 +145,7 @@ public:
 
     ~Tx() { close(End::Finished); }
 
-    /// @brief Queues a block, waiting for room if the queue blocks. Discards it if the consumer is
-    /// gone. The consumer may not notice before flush().
+    /// @brief Queues a block. If the queue is full, waits or drops it. The consumer may not notice before flush().
     void push(Block<T>&& block)
     {
         if(_tail - _head >= _ring->capacity && !makeRoom())
@@ -165,15 +159,14 @@ public:
             handOver();
     }
 
-    /// @brief Makes sure the consumer notices everything pushed so far.
+    /// @brief Makes the consumer notice everything pushed so far.
     void flush()
     {
         if(publish())
             _data->notify();
     }
 
-    /// @brief The first half of flush(). If it returns true, Signal::fence() and wake() have to
-    /// follow. One fence is enough for several queues.
+    /// @brief First half of flush(). After `true`, Signal::fence() and wake() must follow. Queues can share the fence.
     bool publish()
     {
         if(_flushed == _tail)
@@ -183,10 +176,10 @@ public:
         return true;
     }
 
-    /// @brief The second half of flush().
+    /// @brief Second half of flush().
     void wake() { _data->notifyAfterFence(); }
 
-    /// @brief Ends the queue. The consumer still receives everything already in it.
+    /// @brief Closes the queue. Blocks already in it still arrive.
     void close(End end)
     {
         if(!_ring)
@@ -199,14 +192,14 @@ public:
     }
 
 private:
-    /// Lets the consumer have everything pushed so far.
+    /// Makes everything pushed so far visible to the consumer.
     void handOver()
     {
         _ring->tail.store(_tail, std::memory_order_release);
         _handedOver = _tail;
     }
 
-    /// Returns false if the block should be discarded.
+    /// Waits for room. False if the block should be discarded.
     bool makeRoom()
     {
         const auto capacity = _ring->capacity;
@@ -221,7 +214,7 @@ private:
             _ring->dropped.store(_ring->dropped.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
             return false;
         }
-        // The consumer may be asleep with a queue full of blocks it was not told about.
+        // The consumer may be asleep, unaware of the queued blocks.
         flush();
         const auto gone = [&] { return _ring->receiverGone.load(std::memory_order_acquire); };
         _ring->room.waitUntil([&] { return hasRoom() || gone(); });
@@ -236,11 +229,11 @@ private:
     std::uint64_t _tail{0};
     std::uint64_t _handedOver{0};
     std::uint64_t _flushed{0};
-    /// The consumer's position when we last looked. Looking costs a cache miss.
+    /// The consumer's last known position. Looking costs a cache miss.
     std::uint64_t _head{0};
 };
 
-/// @brief The downstream end of an edge.
+/// @brief The consumer's end.
 template <typename T>
 class Rx
 {
@@ -258,17 +251,17 @@ public:
         }
     }
 
-    /// @brief Hands up to `max` queued blocks to `f`, in order. Returns how many there were.
+    /// @brief Calls `f` with up to `max` blocks. Returns how many there were.
     template <typename F>
     std::size_t drain(std::size_t max, F&& f)
     {
-        // Looking only when the known blocks run out would not empty a closed queue completely.
+        // Not only when the known blocks run out, or a closed queue might not get empty.
         if(_tail - _head < max)
             _tail = _ring->tail.load(std::memory_order_acquire);
         const auto count = std::min<std::uint64_t>(_tail - _head, max);
         if(count == 0)
             return 0;
-        // Also when `f` throws: the blocks handed out are gone from the queue.
+        // Also runs when `f` throws.
         struct Release
         {
             Rx& rx;
@@ -284,16 +277,16 @@ public:
         return count;
     }
 
-    /// @brief True once nothing more will be added. Blocks may still be queued.
+    /// @brief True if nothing more will be added. Blocks may still be queued.
     [[nodiscard]] bool isClosed() const { return _ring->end.load(std::memory_order_acquire) != End::None; }
 
-    /// @brief True if there is something to do: blocks to take or an end to handle.
+    /// @brief True if there are blocks to take or an end to handle.
     [[nodiscard]] bool isReady() const { return isClosed() || !isEmpty(); }
 
-    /// @brief Why the queue ended, once it has ended and every block in it was taken.
+    /// @brief Why the queue was closed, once it is empty.
     [[nodiscard]] End ended() const
     {
-        // The end is stored after the last push, so seeing it first makes isEmpty() final.
+        // Read before isEmpty(), because it is stored after the last push.
         const auto end = _ring->end.load(std::memory_order_acquire);
         return end != End::None && isEmpty() ? end : End::None;
     }
@@ -304,7 +297,7 @@ private:
     std::shared_ptr<Ring> _ring;
     Slots<T> _slots;
     std::uint64_t _head{0};
-    /// The producer's position when we last looked.
+    /// The producer's last known position.
     std::uint64_t _tail{0};
 };
 

@@ -7,5 +7,5 @@
 #include "queue.hpp"
 #include "stage.hpp"
 
-/// The version of the library. CMakeLists.txt reads it from here.
+/// CMakeLists.txt reads the version from here.
 #define CPPDATASTREAM_VERSION "0.3.0"

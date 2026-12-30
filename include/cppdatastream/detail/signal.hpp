@@ -23,11 +23,8 @@ inline void cpuRelax() noexcept
 
 /// @brief Lets one thread sleep until others make progress, without lost wakeups.
 ///
-/// Whoever makes the condition true first publishes it and then calls notify(). The waiter
-/// announces itself in `_state` and then checks the condition once more before it sleeps. Each
-/// side has a sequentially consistent fence between its write and its read, so at least one of them
-/// sees the other: either the waiter sees the condition, or the notifier sees the sleeper. That is
-/// why sleeping needs no timeout.
+/// The notifier publishes a change, then looks for a sleeper. The waiter announces its sleep, then looks for the
+/// change. Fences in between make sure that at least one sees the other, so no timeout is needed.
 class Signal
 {
 public:
@@ -38,8 +35,7 @@ public:
         notifyAfterFence();
     }
 
-    /// @brief Like notify(), for a caller that has published several changes and then issued one
-    /// fence() for all of them. The fence is most of the cost.
+    /// @brief notify() without the fence, which several changes can share. It is most of the cost.
     void notifyAfterFence() noexcept
     {
         if(_state.load(std::memory_order_relaxed) == Asleep)
@@ -58,7 +54,7 @@ public:
 #endif
     }
 
-    /// @brief Returns once `ready()` is true. Spins briefly first, then sleeps between checks.
+    /// @brief Returns once `ready()` is true. Spins briefly before it sleeps.
     template <typename Ready>
     void waitUntil(Ready&& ready)
     {

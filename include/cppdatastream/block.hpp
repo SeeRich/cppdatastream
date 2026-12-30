@@ -11,19 +11,15 @@ namespace detail {
 struct BlockAccess;
 }
 
-/// @brief A shared handle to one block of data, the unit that flows through a pipeline.
+/// @brief A shared handle to one block of data.
 ///
-/// Copying the handle bumps a reference count and never copies the data. Reading goes through
-/// `*` and `->`. Writing goes through makeMut(), which is free when this is the only handle to
-/// the block (the usual case in a chain) and copies the data otherwise, so a stage can never
-/// change what another stage is reading.
-///
-/// A moved-from handle is empty and must not be read.
+/// Copying the handle does not copy the data. Read through `*` and `->`, write through makeMut(). A moved-from
+/// handle is empty and must not be read.
 template <typename T>
 class Block
 {
 public:
-    /// Wraps a value in a new block. Implicit, so that a value can be pushed directly.
+    /// Implicit, so that a value can be pushed directly.
     Block(T value) : Block(Adopt{}, new Control(std::move(value))) {}
 
     Block(const Block& other) noexcept : _control(other._control)
@@ -46,7 +42,7 @@ public:
 
     const T* operator->() const noexcept { return &_control->value; }
 
-    /// @brief Write access. Copies the data first if another handle to this block exists.
+    /// @brief Write access. Copies the data first if there are other handles.
     [[nodiscard]] T& makeMut()
     {
         if(!unique())
@@ -54,9 +50,8 @@ public:
         return _control->value;
     }
 
-    /// @brief Takes the data out if this is the only handle to the block. Otherwise returns nothing and
-    /// keeps the handle. Never copies, so it is the way to reuse a buffer once every reader is done with
-    /// it, and to get at data that can only be moved.
+    /// @brief Moves the data out, for example to reuse a buffer. Returns nothing and keeps the handle if there are
+    /// others.
     [[nodiscard]] std::optional<T> tryTake() &&
     {
         if(!unique())
@@ -76,17 +71,16 @@ private:
         T value;
     };
 
-    /// Keeps the constructor below out of the way of Block(0) and Block(nullptr).
+    /// Keeps the constructor below apart from Block(0) and Block(nullptr).
     struct Adopt
     {};
 
     Block(Adopt, Control* control) noexcept : _control(control) {}
 
-    /// True if this is the only handle to the block.
+    /// True if this is the only handle.
     [[nodiscard]] bool unique() const noexcept
     {
-        // Acquire pairs with the release in release(): whatever other handles read of the data
-        // happened before we may write to it.
+        // Acquire pairs with release(): reads through other handles happened before we write.
         return _control->refs.load(std::memory_order_acquire) == 1;
     }
 
@@ -101,7 +95,7 @@ private:
 
 namespace detail {
 
-/// @brief Lets the library handle blocks in ways that user code should not.
+/// @brief What only the library may do with blocks.
 struct BlockAccess
 {
     /// An empty handle, for queue slots.
@@ -111,14 +105,14 @@ struct BlockAccess
         return Block<T>(typename Block<T>::Adopt{}, nullptr);
     }
 
-    /// Adds references for `count` handles at once. Collect them with adopt().
+    /// Adds references for `count` handles at once, to be made with adopt().
     template <typename T>
     static void addRefs(const Block<T>& block, std::size_t count) noexcept
     {
         block._control->refs.fetch_add(count, std::memory_order_relaxed);
     }
 
-    /// Another handle for a reference added by addRefs().
+    /// A handle for a reference from addRefs().
     template <typename T>
     static Block<T> adopt(const Block<T>& block) noexcept
     {

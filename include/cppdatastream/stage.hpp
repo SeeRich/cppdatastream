@@ -15,7 +15,7 @@
 
 namespace cppdatastream {
 
-/// @brief Returned by a source's produce(): keep going, or end the stream.
+/// @brief Returned by produce(): call it again, or end the stream.
 enum class Flow
 {
     Continue,
@@ -37,7 +37,7 @@ struct Receiver;
 template <typename T>
 using InlineLink = std::unique_ptr<Receiver<T>>;
 
-/// What is left of an edge once its stream has ended.
+/// An edge whose stream has ended.
 struct ClosedLink
 {};
 
@@ -49,10 +49,10 @@ struct Edge
 
     void push(Block<T>&& block);
 
-    /// Ends the stream for whatever comes after this edge.
+    /// Ends the stream for what comes after this edge.
     void finish();
 
-    /// Ends a queue. Other links are left alone.
+    /// Closes a queue. Leaves other links alone.
     void close(End end)
     {
         if(auto* tx = std::get_if<Tx<T>>(&link)) {
@@ -64,7 +64,7 @@ struct Edge
 
 struct OutputAccess;
 
-/// The output type of a stage that only consumes.
+/// The output of a stage that only consumes.
 struct NoOutput
 {};
 
@@ -85,7 +85,7 @@ struct StageTraits<S>
 
 }  // namespace detail
 
-/// @brief Where a source or stage pushes its blocks. Every connected downstream stage gets each one.
+/// @brief Where a source or stage pushes its blocks. Every connected stage gets each one.
 template <typename T>
 class Output
 {
@@ -94,8 +94,7 @@ public:
     Output(const Output&) = delete;
     Output& operator=(const Output&) = delete;
 
-    /// @brief Sends a value or a Block downstream. Waits while a downstream queue is full. With
-    /// nothing connected the block is discarded.
+    /// @brief Sends a value or a Block downstream. Waits while a queue is full.
     void push(Block<T> block)
     {
         ++_pushed;
@@ -113,10 +112,10 @@ public:
                     throw;
                 }
             }
-            // The last one gets our handle, so a single consumer can modify the block for free.
+            // The last one gets our handle, so that a single consumer can write without a copy.
             _edges[last].push(std::move(block));
         } catch(...) {
-            // A stage running inline below failed. That is not the pushing stage's problem.
+            // An inline stage below failed, not the one that is pushing.
             _failure = std::current_exception();
         }
     }
@@ -129,34 +128,22 @@ private:
     std::exception_ptr _failure;
 };
 
-/// @brief Something that produces blocks on a thread of its own.
+/// @brief Produces blocks on its own thread.
 ///
-/// `produce(out)` pushes zero or more blocks and is called in a loop until it returns Flow::End.
-/// It may block, for example on a socket, but should return at least every 100 ms or so (use a
-/// timeout): stopping and editing the pipeline take effect between calls.
-///
-/// Optional: `finish(out)` or `finish()` is called once when the stream ends, the pipeline stops or
-/// the source is taken out.
+/// - `produce(out)` pushes any number of blocks. It is called until it returns Flow::End. It may block, but for
+///   100 ms at most, because stops and edits wait for it.
+/// - `finish(out)` or `finish()`, optional, is called once at the end.
 template <typename S>
 concept Source = std::move_constructible<S> && requires(S& source, Output<typename S::Out>& out) {
     { source.produce(out) } -> std::same_as<Flow>;
 };
 
-/// @brief One processing step.
+/// @brief Processes blocks.
 ///
-/// `process(block, out)` handles one block and pushes zero or more. A stage that only consumes
-/// leaves out `Out` and takes just the block.
-///
-/// Optional are two more public methods, which take the output or nothing. Neither is called after a
-/// stage has failed.
-/// - `finish(out)` is called once when the stream ends or the stage is taken out of the pipeline,
-///   after the last `process`, to push whatever is left.
-/// - `idle(out)` is called when there is nothing left to process for now. Stages that hold work in
-///   flight (on a GPU, or in a partial batch) push it here, so a pause in the stream does not leave
-///   data stuck. More precisely: before the thread goes to sleep, or, for stages that run inline on a
-///   source's thread, when `produce` returns without having pushed anything. A stage that runs inline
-///   below an Inlet never gets this call, because nobody can tell when the next push will come. Give a
-///   stage that needs it a thread of its own.
+/// - `process(block, out)` handles one block and pushes any number. Without an `Out` type: `process(block)`.
+/// - `finish(out)` or `finish()`, optional, is called once at the end, to push what is left.
+/// - `idle(out)` or `idle()`, optional, is called when the stream pauses, to push work in flight. Inline stages
+///   below an Inlet do not get this call.
 template <typename S>
 concept Stage = std::move_constructible<S> &&
                 (requires(S& stage, Block<typename S::In> block, Output<typename S::Out>& out) {
@@ -176,7 +163,7 @@ struct SourceFn
 
 }  // namespace detail
 
-/// @brief Makes a Source of `T` from a function called like produce().
+/// @brief Makes a Source of `T` from a function like produce().
 template <typename T, typename F>
     requires std::is_invocable_r_v<Flow, F&, Output<T>&>
 detail::SourceFn<T, std::decay_t<F>> source(F&& f)
@@ -219,7 +206,7 @@ struct Sink
 
 }  // namespace detail
 
-/// @brief Makes a Stage from a function that turns each `Block<T>` into one new value or block.
+/// @brief Makes a Stage from a function that turns a block into a new value or block.
 template <typename T, typename F>
     requires std::invocable<F&, Block<T>>
 detail::Map<T, std::decay_t<F>> map(F&& f)
@@ -227,7 +214,7 @@ detail::Map<T, std::decay_t<F>> map(F&& f)
     return {std::forward<F>(f)};
 }
 
-/// @brief Makes a consuming Stage from a function that takes a `Block<T>`.
+/// @brief Makes a Stage from a function that only consumes blocks.
 template <typename T, typename F>
     requires std::invocable<F&, Block<T>>
 detail::Sink<T, std::decay_t<F>> sink(F&& f)
