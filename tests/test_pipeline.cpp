@@ -164,7 +164,7 @@ struct Broken
 {
     using In = u64;
     using Out = u64;
-    Hook hook;
+    Hook hook{Hook::Process};
     std::shared_ptr<std::atomic<int>> finished = std::make_shared<std::atomic<int>>(0);
 
     void process(Block<u64> x, Output<u64>& out) const

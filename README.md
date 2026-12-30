@@ -67,8 +67,8 @@ FetchContent_MakeAvailable(cppdatastream)
 target_link_libraries(your_target PRIVATE cppdatastream::cppdatastream)
 ```
 
-It needs CMake 3.25 and a C++20 compiler. CI covers g++ 13 and 15, and clang 18 and 21 (with libstdc++
-and libc++) on Linux. Without CMake, add `include/` to the include path and link the thread library.
+It needs CMake 3.25 and a C++20 compiler. CI covers g++ 13, 15 and 16, and clang 18, 21 and 23 (the last also with
+libc++) on Linux. Without CMake, add `include/` to the include path and link the thread library.
 
 ## Concepts
 
@@ -105,7 +105,7 @@ pipeline.connect(source, display, cds::Queue::lossy(8));
 ```
 
 If a stage throws, the pipeline stops and `wait()` throws a `PipelineError` with the name of the stage
-and the original exception.
+and the original exception. None of the methods of that stage is called again.
 
 ### Thread or inline?
 
@@ -124,8 +124,9 @@ Gain old = pipeline.remove(gain);                          // source -> sink, an
 ```
 
 An edit pauses only the threads it concerns, at the end of their current blocks. Blocks that are queued
-for a removed stage are processed before it goes, and its `finish` pushes what it still holds. An edit
-that makes no sense, such as closing a loop, throws an `EditError` and changes nothing.
+for a removed stage are processed before it goes, and its `finish` pushes what it still holds. The connection
+that takes its place is lossy if one of the old ones was. An edit that makes no sense, such as closing a loop,
+throws an `EditError` and changes nothing.
 
 All methods are thread-safe, so a GUI or control thread can edit the pipeline. Stage code cannot edit the
 pipeline it runs in, because it would wait for itself. It can call `stop` and `snapshot`, and use other
@@ -144,7 +145,8 @@ type: a `cds::map` of a `std::function`, or a small wrapper like `AnyFilter` in
 
 A pipeline runs once. `wait()` returns when the streams of all sources and inlets have ended and every block
 has been processed. An inlet's stream ends when it is finished or destroyed, so do that before you wait.
-`stop()` ends all of them. Before `start()`, `wait()` returns at once.
+`stop()` ends all of them. Before `start()`, `wait()` returns at once, and nothing empties the queues, so do not
+push more into an inlet than they hold.
 
 ## Examples
 
@@ -152,13 +154,13 @@ The [Justfile](Justfile) has a command for everything; `just` lists them. The to
 so that nothing gets installed on your machine:
 
 ```sh
-just docker-build              # once: an image with g++ 15, clang 21, CMake, Rust and the other tools
+just docker-build              # once: an image with g++ 16, clang 23, CMake, Rust and the other tools
 just docker-run                # a shell in it
 just docker-run just test      # or a single command
 ```
 
 Without it you need a C++20 compiler. `just setup` puts the other tools into `.venv` with
-[uv](https://docs.astral.sh/uv).
+[uv](https://docs.astral.sh/uv), except cppcheck.
 
 | command                   | shows                                                                   |
 |---------------------------|-------------------------------------------------------------------------|
@@ -220,15 +222,16 @@ What to take from this:
 ```sh
 just test          # build and test with the default compiler
 just test tsan     # with ThreadSanitizer; also: asan, gcc, clang, clang-libcxx
-just lint          # clang-tidy
+just lint          # clang-tidy and cppcheck
 just fmt           # clang-format
 just ci            # the checks of CI that work with one compiler
 ```
 
 The build is plain CMake with presets, which also works without `just`: `cmake --workflow --preset default`. The
-library needs nothing but a compiler. For the tests and examples, CMake downloads Catch2 and Asio into the build
-directory and checks their hashes. Tool versions are pinned in [tools/requirements.txt](tools/requirements.txt) and
-[docker/Dockerfile](docker/Dockerfile).
+library needs nothing but a compiler. What the tests and examples need is downloaded in pinned versions: Catch2 and
+Asio ([Dependencies.cmake](cmake/Dependencies.cmake)), Corrosion ([CMakeLists.txt](examples/gpu_fft/CMakeLists.txt))
+and wgpu ([Cargo.lock](examples/gpu_fft/fft/Cargo.lock)). The [Dockerfile](docker/Dockerfile) and
+[requirements.txt](tools/requirements.txt) pin the compilers and tools.
 
 ### How it works
 

@@ -6,7 +6,7 @@ export PATH := justfile_directory() / ".venv/bin:" + env("PATH")
 default:
     @just --list
 
-# Build a container image with all compilers and tools
+# Build a container image with the latest compilers and tools
 docker-build:
     docker build -t cppdatastream-dev -f docker/Dockerfile .
 
@@ -19,7 +19,7 @@ docker-run *command="bash":
         --user "$(id -u):$(id -g)" -v "$PWD:/src" -v "$PWD/build/docker:/src/build" \
         cppdatastream-dev {{ command }}
 
-# Without the container: install cmake, ninja, clang-format and clang-tidy into .venv (needs uv)
+# Without the container: install the tools except cppcheck into .venv (needs uv)
 setup:
     uv venv --allow-existing .venv
     uv pip install --python .venv -r tools/requirements.txt
@@ -48,9 +48,12 @@ fmt:
 fmt-check:
     git ls-files -co --exclude-standard '*.hpp' '*.cpp' | xargs clang-format --dry-run --Werror
 
-# Static analysis of the library, as the examples and the benchmark use it
+# Static analysis with clang-tidy and cppcheck
 lint: (build "default")
     $(command -v run-clang-tidy.py run-clang-tidy | head -1) -p build/default -quiet '/(examples|benchmarks)/[^/]+$'
+    cppcheck --project=build/default/compile_commands.json --file-filter="$PWD/examples/*" \
+        --file-filter="$PWD/benchmarks/*" --file-filter="$PWD/tests/*" --suppressions-list=.cppcheck \
+        --enable=warning,performance,portability --check-level=exhaustive --error-exitcode=1 --quiet
 
 # What CI runs, as far as the local compiler allows
 ci: fmt-check (test "default") (test "tsan") (test "asan")

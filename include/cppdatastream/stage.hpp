@@ -44,7 +44,7 @@ struct ClosedLink
 template <typename T>
 struct Edge
 {
-    NodeId to;
+    NodeId to{0};
     std::variant<ClosedLink, InlineLink<T>, Tx<T>> link;
 
     void push(Block<T>&& block);

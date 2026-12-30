@@ -1,0 +1,4 @@
+# The compilers check this better.
+missingReturn
+# An example may end with an exception.
+throwInEntryPoint

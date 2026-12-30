@@ -35,7 +35,7 @@ constexpr std::size_t BlockSize = 480;
 
 struct Audio
 {
-    std::uint64_t seq;
+    std::uint64_t seq{0};
     std::vector<float> samples;
 };
 

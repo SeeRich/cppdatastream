@@ -71,7 +71,7 @@ struct Resend
 struct Fill
 {
     using Out = Words;
-    std::size_t bytes;
+    std::size_t bytes{0};
     std::uint64_t next{0};
 
     cds::Flow produce(cds::Output<Words>& out)
@@ -93,7 +93,7 @@ struct Forward
 struct Read
 {
     using In = Words;
-    bool payload;
+    bool payload{false};
     std::uint64_t sum{0};
 
     void process(cds::Block<Words> block)

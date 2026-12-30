@@ -20,20 +20,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pinned, because ubuntu-latest changes its compilers with every new release. The images
-        # come with them: 26.04 has g++ 15 and clang 21, 24.04 has g++ 13 and clang 18.
+        # The compilers of Ubuntu: g++ 15 and clang 21 on 26.04, g++ 13 and clang 18 on 24.04.
         os: [ubuntu-26.04]
-        preset: [gcc, clang, clang-libcxx, tsan, asan]
+        preset: [gcc, clang, tsan, asan]
         include:
           - { os: ubuntu-24.04, preset: gcc }
           - { os: ubuntu-24.04, preset: clang }
     steps:
       - uses: actions/checkout@v7
-      - name: Install libc++
-        if: matrix.preset == 'clang-libcxx'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libc++-21-dev libc++abi-21-dev
       - name: Versions
         run: cmake --version && ninja --version && g++ --version && clang++ --version
       - name: Configure, build, test
@@ -55,25 +49,22 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+      - run: rustup update stable
       - name: Configure, build, test
         run: cmake --workflow --preset gpu
+      - name: clippy
+        run: cargo clippy --locked --manifest-path examples/gpu_fft/fft/Cargo.toml -- -D warnings
 
-  container:
-    # The image for developers, so that it keeps working.
+  latest:
+    # The container for developers has the latest compilers and linters.
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - run: pipx install rust-just==1.60.0
+      - run: pipx install "$(grep rust-just tools/requirements.txt)"
       - run: just docker-build
       - run: just docker-run just fmt-check
-      - run: just docker-run just test
       - run: just docker-run just lint
-
-  format:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-      - name: clang-format
-        run: git ls-files '*.hpp' '*.cpp' | xargs pipx run clang-format==23.1.8 --dry-run --Werror
+      - run: just docker-run just test gcc
+      - run: just docker-run just test clang
+      - run: just docker-run just test clang-libcxx

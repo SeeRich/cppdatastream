@@ -548,7 +548,7 @@ private:
 
     struct EdgeEntry
     {
-        NodeId to;
+        NodeId to{0};
         /// Null if the downstream stage runs inline.
         std::shared_ptr<detail::Ring> queue;
 
@@ -559,7 +559,7 @@ private:
     struct Entry
     {
         std::string name;
-        Kind kind;
+        Kind kind{Kind::Source};
         /// Has this node in its tree.
         std::shared_ptr<Unit> unit;
         std::shared_ptr<detail::Counters> counters;
@@ -601,7 +601,7 @@ private:
     template <typename T>
     struct TakenEdge
     {
-        std::size_t index;
+        std::size_t index{0};
         detail::Edge<T> edge;
         EdgeEntry entry;
     };
@@ -609,8 +609,8 @@ private:
     /// Where an edge was taken out, to put another in its place.
     struct Gap
     {
-        NodeId from;
-        std::size_t index;
+        NodeId from{0};
+        std::size_t index{0};
         Queue queue;
     };
 
@@ -620,7 +620,7 @@ private:
     {
         std::unique_ptr<detail::Body> body;
         /// Points into the body.
-        S* stage;
+        S* stage{nullptr};
         std::vector<detail::Edge<typename Node<S>::Out>> edges;
         std::vector<EdgeEntry> entries;
         std::vector<Gap> gaps;
