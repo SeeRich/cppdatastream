@@ -1,0 +1,6 @@
+# The developer tools, for `just setup` and docker/Dockerfile.
+cmake==4.5.2
+ninja==1.13.2
+clang-format==23.1.8
+clang-tidy==23.1.8
+rust-just==1.60.0

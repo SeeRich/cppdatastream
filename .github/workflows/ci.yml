@@ -48,7 +48,7 @@ jobs:
   gpu-example:
     # The runners have no GPU. Mesa's lavapipe runs Vulkan on the CPU.
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - name: Install a software Vulkan driver
@@ -57,6 +57,18 @@ jobs:
           sudo apt-get install -y mesa-vulkan-drivers libvulkan1
       - name: Configure, build, test
         run: cmake --workflow --preset gpu
+
+  container:
+    # The image for developers, so that it keeps working.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: pipx install rust-just==1.60.0
+      - run: just docker-build
+      - run: just docker-run just fmt-check
+      - run: just docker-run just test
+      - run: just docker-run just lint
 
   format:
     runs-on: ubuntu-26.04

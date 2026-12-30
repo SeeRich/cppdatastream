@@ -1,14 +1,28 @@
-# `just setup` installs pinned developer tools into .venv (needs uv). Installed ones also work.
+# The tools can come from three places: a container (`just docker-build`, then for example
+# `just docker-run just test`), .venv (`just setup`), or the system.
 export PATH := justfile_directory() / ".venv/bin:" + env("PATH")
 
 [private]
 default:
     @just --list
 
-# Install cmake, ninja, clang-format and clang-tidy into .venv
+# Build a container image with all compilers and tools
+docker-build:
+    docker build -t cppdatastream-dev -f docker/Dockerfile .
+
+# Without the seccomp profile, because ThreadSanitizer has to turn off address randomization.
+#
+# Run a command in the container, or a shell. It keeps its builds in build/docker.
+docker-run *command="bash":
+    @mkdir -p build/docker
+    @docker run --rm --init $([ -t 0 ] && echo -it) --security-opt seccomp=unconfined \
+        --user "$(id -u):$(id -g)" -v "$PWD:/src" -v "$PWD/build/docker:/src/build" \
+        cppdatastream-dev {{ command }}
+
+# Without the container: install cmake, ninja, clang-format and clang-tidy into .venv (needs uv)
 setup:
     uv venv --allow-existing .venv
-    uv pip install --python .venv cmake==4.5.2 ninja==1.13.2 clang-format==23.1.8 clang-tidy==23.1.8
+    uv pip install --python .venv -r tools/requirements.txt
 
 # Build and test a preset: default, gcc, clang, clang-libcxx, tsan, asan
 test preset="default":
@@ -18,7 +32,7 @@ test preset="default":
 example name="quickstart" *args: (build "default")
     ./build/default/examples/{{ name }} {{ args }}
 
-# Run FFTs on the GPU (the first build takes about a minute)
+# Run FFTs on the GPU (needs cargo; the first build takes a minute or two)
 example-gpu: (build "gpu")
     ./build/gpu/examples/gpu_fft/gpu_fft
 

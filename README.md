@@ -148,16 +148,24 @@ has been processed. An inlet's stream ends when it is finished or destroyed, so 
 
 ## Examples
 
-`just setup` installs pinned versions of cmake, ninja, clang-format and clang-tidy into `.venv` (it needs
-[uv](https://docs.astral.sh/uv)). `just` lists all commands. Without [just](https://just.systems), run
-what the `Justfile` says.
+The [Justfile](Justfile) has a command for everything; `just` lists them. The tools can come from a container,
+so that nothing gets installed on your machine:
+
+```sh
+just docker-build              # once: an image with g++ 15, clang 21, CMake, Rust and the other tools
+just docker-run                # a shell in it
+just docker-run just test      # or a single command
+```
+
+Without it you need a C++20 compiler. `just setup` puts the other tools into `.venv` with
+[uv](https://docs.astral.sh/uv).
 
 | command                   | shows                                                                   |
 |---------------------------|-------------------------------------------------------------------------|
 | `just example quickstart` | the pipeline above                                                      |
 | `just example live_edit`  | rewiring a running pipeline from the keyboard (`--demo` plays a script) |
 | `just example udp_source` | a source that reads from a socket, with Asio                            |
-| `just example-gpu`        | FFTs on the GPU, through Vulkan                                         |
+| `just example-gpu`        | FFTs on the GPU, through wgpu                                           |
 
 **Sockets.** A source has its own thread, so it can wait for data itself, by running an `io_context`. It
 needs a timeout, so that stops and edits take effect while no data arrives, and it should put many
@@ -165,8 +173,10 @@ datagrams into one block. [`udp_source`](examples/udp_source.cpp) does both. It 
 which is Boost.Asio without the rest of Boost, and speaks the same format as the Rust example of that
 name.
 
-**GPUs.** [`gpu_fft`](examples/gpu_fft/main.cpp) uses [VkFFT](https://github.com/DTolm/VkFFT) on Vulkan.
-Dawn and wgpu-native would be nicer APIs, but there is no mature FFT library for them that C++ can use.
+**GPUs.** [`gpu_fft`](examples/gpu_fft/main.cpp) uses wgpu, which runs on Vulkan, Metal and DirectX, with the FFT
+from [cubek-fft](https://crates.io/crates/cubek-fft), just as the Rust library's example does. wgpu has an API for
+C++, but no mature FFT library that uses it from there. So a [small crate](examples/gpu_fft/fft/src/lib.rs) makes
+the one from Rust available to C++ through [cxx](https://cxx.rs). CMake builds it, which takes cargo and a minute or two.
 The stage keeps several submissions in flight and uses `idle` to push the last results when the stream
 pauses. Transfers to and from the GPU take far longer than one FFT, so for a single FFT a CPU is about as
 fast. It pays off when more of the processing stays on the GPU.
@@ -215,8 +225,10 @@ just fmt           # clang-format
 just ci            # the checks of CI that work with one compiler
 ```
 
-The build is plain CMake with presets. Catch2 and Asio are downloaded at pinned versions; the library
-itself needs neither.
+The build is plain CMake with presets, which also works without `just`: `cmake --workflow --preset default`. The
+library needs nothing but a compiler. For the tests and examples, CMake downloads Catch2 and Asio into the build
+directory and checks their hashes. Tool versions are pinned in [tools/requirements.txt](tools/requirements.txt) and
+[docker/Dockerfile](docker/Dockerfile).
 
 ### How it works
 

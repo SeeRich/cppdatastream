@@ -14,7 +14,9 @@ A redesign around one idea: a graph of stages on plain threads that can be edite
 - Needs C++20. No third-party headers.
 - New examples: live editing, a UDP source with Asio, and FFTs on the GPU.
 - Tests with Catch2, also under ThreadSanitizer and AddressSanitizer, and a benchmark.
-- Conan, Docker and the Makefile are gone. The build is CMake with presets, and `just` for shortcuts.
+- The build is CMake with presets, and `just` for shortcuts. The container image has all compilers and tools, in
+  pinned versions. Conan and the Makefile are gone, because only the tests and examples have dependencies now,
+  and CMake downloads those.
 
 ## 0.2.1 (2025-08-19)
 
