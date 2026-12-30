@@ -174,11 +174,13 @@ public:
         CalledFromStage,
     };
 
-    EditError(Reason reason, const std::string& message) : std::logic_error(message), _reason(reason) {}
-
     [[nodiscard]] Reason reason() const noexcept { return _reason; }
 
 private:
+    friend class Pipeline;
+
+    EditError(Reason reason, const std::string& message) : std::logic_error(message), _reason(reason) {}
+
     Reason _reason;
 };
 
@@ -186,12 +188,6 @@ private:
 class PipelineError : public std::runtime_error
 {
 public:
-    explicit PipelineError(const detail::Failure& failure)
-        : std::runtime_error("stage '" + failure.stage + "' failed: " + describe(failure.cause)),
-          _stage(failure.stage),
-          _cause(failure.cause)
-    {}
-
     /// @brief The name of the stage that failed.
     [[nodiscard]] const std::string& stage() const noexcept { return _stage; }
 
@@ -199,6 +195,14 @@ public:
     [[nodiscard]] const std::exception_ptr& cause() const noexcept { return _cause; }
 
 private:
+    friend class Pipeline;
+
+    explicit PipelineError(const detail::Failure& failure)
+        : std::runtime_error("stage '" + failure.stage + "' failed: " + describe(failure.cause)),
+          _stage(failure.stage),
+          _cause(failure.cause)
+    {}
+
     static std::string describe(const std::exception_ptr& cause)
     {
         try {
@@ -232,8 +236,6 @@ struct EdgeInfo
 {
     /// The downstream stage.
     NodeId to{0};
-    /// Its name.
-    std::string name;
     /// The queue in between, unless the downstream stage runs inline.
     std::optional<QueueInfo> queue;
 };
@@ -246,7 +248,7 @@ struct NodeInfo
     /// The name it was added with.
     std::string name;
     /// The node whose thread it runs on: itself, or the one it runs inline below.
-    std::string thread;
+    NodeId thread{0};
     /// Blocks received so far.
     std::uint64_t blocksIn{0};
     /// Blocks pushed so far.
@@ -273,11 +275,11 @@ struct Snapshot
     {
         for(const auto& node : snapshot.nodes) {
             os << node.name << ": in " << node.blocksIn << " out " << node.blocksOut;
-            if(node.thread != node.name)
-                os << " (inline on " << node.thread << ")";
+            if(node.thread != node.id)
+                os << " (inline on " << snapshot.node(node.thread)->name << ")";
             os << '\n';
             for(const auto& edge : node.edges) {
-                os << "  -> " << edge.name;
+                os << "  -> " << snapshot.node(edge.to)->name;
                 if(edge.queue) {
                     os << " [" << edge.queue->queued << '/' << edge.queue->capacity << ']';
                     if(edge.queue->dropped > 0)
@@ -558,17 +560,17 @@ public:
             NodeInfo node;
             node.id = id;
             node.name = entry.name;
-            node.thread = entry.unit->name;
+            node.thread = entry.unit->root;
             node.blocksIn = entry.counters->received.load(std::memory_order_relaxed);
             node.blocksOut = entry.counters->pushed.load(std::memory_order_relaxed);
             for(const auto& edge : entry.edges) {
                 std::optional<QueueInfo> queue;
                 if(edge.queue)
                     queue = QueueInfo{edge.queue->queued(),
-                                      edge.queue->options.capacity,
-                                      edge.queue->options.dropWhenFull,
+                                      edge.queue->capacity,
+                                      edge.queue->lossy,
                                       edge.queue->dropped.load(std::memory_order_relaxed)};
-                node.edges.push_back({edge.to, _view.at(edge.to).name, queue});
+                node.edges.push_back({edge.to, queue});
             }
             snapshot.nodes.push_back(std::move(node));
         }
@@ -601,7 +603,7 @@ private:
         std::shared_ptr<detail::Ring> queue;
 
         /// The options of the queue, or the default for a connection that has none.
-        Queue options() const { return queue ? queue->options : Queue{}; }
+        Queue options() const { return queue ? Queue(queue->capacity, queue->lossy) : Queue(); }
     };
 
     struct Entry
@@ -1030,11 +1032,11 @@ private:
                 std::vector<detail::Edge<T>> edges,
                 std::vector<EdgeEntry> entries)
     {
-        const bool lossy = std::any_of(gaps.begin(), gaps.end(), [](const Gap& gap) { return gap.queue.dropWhenFull; });
+        const bool lossy = std::any_of(gaps.begin(), gaps.end(), [](const Gap& gap) { return gap.queue._lossy; });
         for(std::size_t i = 0; i < edges.size(); ++i) {
             const auto to = entries[i].to;
             const auto queue = entries[i].options();
-            if(gaps.size() == 1 && (!entries[i].queue || queue.dropWhenFull || !lossy)) {
+            if(gaps.size() == 1 && (!entries[i].queue || queue._lossy || !lossy)) {
                 const auto& gap = gaps.front();
                 splice<T>(find(paused, gap.from),
                           gap.from,
@@ -1053,7 +1055,7 @@ private:
                           gap.index + i,
                           to,
                           target,
-                          {queue.capacity, queue.dropWhenFull || gap.queue.dropWhenFull});
+                          Queue(queue._capacity, queue._lossy || gap.queue._lossy));
             release(std::move(edges[i]));
         }
     }

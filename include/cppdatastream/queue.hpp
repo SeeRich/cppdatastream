@@ -15,11 +15,16 @@
 
 namespace cppdatastream {
 
-/// @brief How the queue on an edge between two threads behaves.
-struct Queue
+namespace detail {
+struct Ring;
+}
+
+/// @brief How the queue on a connection between two threads behaves. By default it is blocking and holds
+/// 64 blocks. The most it can hold is 2^24, and Pipeline::connect() throws std::length_error above that.
+class Queue
 {
-    static constexpr std::size_t DefaultCapacity = 64;
-    static constexpr std::size_t MaxCapacity = std::size_t{1} << 24;
+public:
+    Queue() = default;
 
     /// @brief Holds up to `capacity` blocks. When it is full, the upstream thread waits.
     static Queue blocking(std::size_t capacity) { return {capacity, false}; }
@@ -28,9 +33,14 @@ struct Queue
     /// a slow reader never holds the pipeline up. Meant for monitors and displays.
     static Queue lossy(std::size_t capacity) { return {capacity, true}; }
 
-    /// At least 1, so 0 means 1. Pipeline::connect() throws std::length_error above MaxCapacity.
-    std::size_t capacity{DefaultCapacity};
-    bool dropWhenFull{false};
+private:
+    friend class Pipeline;
+    friend struct detail::Ring;
+
+    Queue(std::size_t capacity, bool lossy) : _capacity(std::max<std::size_t>(capacity, 1)), _lossy(lossy) {}
+
+    std::size_t _capacity{64};
+    bool _lossy{false};
 };
 
 namespace detail {
@@ -61,10 +71,11 @@ enum class End : std::uint8_t
 struct Ring
 {
     explicit Ring(Queue queue)
-        : options{checked(queue.capacity), queue.dropWhenFull}, mask(std::bit_ceil(options.capacity) - 1)
+        : capacity(checked(queue._capacity)), lossy(queue._lossy), mask(std::bit_ceil(capacity) - 1)
     {}
 
-    const Queue options;
+    const std::size_t capacity;
+    const bool lossy;
     const std::size_t mask;
     std::atomic<End> end{End::None};
     std::atomic<bool> receiverGone{false};
@@ -83,15 +94,16 @@ struct Ring
     {
         const auto taken = head.load(std::memory_order_relaxed);
         const auto pushed = tail.load(std::memory_order_relaxed);
-        return pushed < taken ? 0 : std::min<std::size_t>(pushed - taken, options.capacity);
+        return pushed < taken ? 0 : std::min<std::size_t>(pushed - taken, capacity);
     }
 
 private:
     static std::size_t checked(std::size_t capacity)
     {
-        if(capacity > Queue::MaxCapacity)
-            throw std::length_error("a queue holds at most " + std::to_string(Queue::MaxCapacity) + " blocks");
-        return std::max<std::size_t>(capacity, 1);
+        constexpr std::size_t Max = std::size_t{1} << 24;
+        if(capacity > Max)
+            throw std::length_error("a queue holds at most " + std::to_string(Max) + " blocks");
+        return capacity;
     }
 };
 
@@ -115,7 +127,7 @@ public:
         : _ring(std::move(ring)),
           _slots(std::move(slots)),
           _data(std::move(data)),
-          _group(std::min(BatchSize, _ring->options.capacity))
+          _group(std::min(BatchSize, _ring->capacity))
     {}
 
     Tx(Tx&&) noexcept = default;
@@ -142,12 +154,12 @@ public:
     /// gone. The consumer may not notice before flush().
     void push(Block<T>&& block)
     {
-        if(_tail - _head >= _ring->options.capacity && !makeRoom())
+        if(_tail - _head >= _ring->capacity && !makeRoom())
             return;
         _slots.get()[_tail & _ring->mask].block = std::move(block);
         if(++_tail - _handedOver < _group)
             return;
-        if(_ring->options.dropWhenFull)
+        if(_ring->lossy)
             flush();  // a sleeping consumer would miss the blocks that no longer fit
         else
             handOver();
@@ -197,14 +209,14 @@ private:
     /// Returns false if the block should be discarded.
     bool makeRoom()
     {
-        const auto capacity = _ring->options.capacity;
+        const auto capacity = _ring->capacity;
         const auto hasRoom = [&] {
             _head = _ring->head.load(std::memory_order_acquire);
             return _tail - _head < capacity;
         };
         if(hasRoom())
             return true;
-        if(_ring->options.dropWhenFull) {
+        if(_ring->lossy) {
             flush();
             _ring->dropped.store(_ring->dropped.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
             return false;

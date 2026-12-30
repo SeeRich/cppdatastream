@@ -26,13 +26,6 @@ public:
     /// Wraps a value in a new block. Implicit, so that a value can be pushed directly.
     Block(T value) : Block(Adopt{}, new Control(std::move(value))) {}
 
-    /// Constructs the data in place.
-    template <typename... Args>
-    [[nodiscard]] static Block make(Args&&... args)
-    {
-        return Block(Adopt{}, new Control(std::forward<Args>(args)...));
-    }
-
     Block(const Block& other) noexcept : _control(other._control)
     {
         if(_control)
@@ -53,14 +46,6 @@ public:
 
     const T* operator->() const noexcept { return &_control->value; }
 
-    /// @brief True if this is the only handle to the block.
-    [[nodiscard]] bool unique() const noexcept
-    {
-        // Acquire pairs with the release in release(): whatever other handles read of the data
-        // happened before we may write to it.
-        return _control->refs.load(std::memory_order_acquire) == 1;
-    }
-
     /// @brief Write access. Copies the data first if another handle to this block exists.
     [[nodiscard]] T& makeMut()
     {
@@ -69,17 +54,9 @@ public:
         return _control->value;
     }
 
-    /// @brief Takes the data out. Copies it if another handle to this block exists.
-    [[nodiscard]] T take() &&
-    {
-        const Block self = std::move(*this);
-        if(self.unique())
-            return std::move(self._control->value);
-        return self._control->value;
-    }
-
     /// @brief Takes the data out if this is the only handle to the block. Otherwise returns nothing and
-    /// keeps the handle. Never copies, so it also works for data that can only be moved.
+    /// keeps the handle. Never copies, so it is the way to reuse a buffer once every reader is done with
+    /// it, and to get at data that can only be moved.
     [[nodiscard]] std::optional<T> tryTake() &&
     {
         if(!unique())
@@ -88,20 +65,12 @@ public:
         return std::move(self._control->value);
     }
 
-    /// @brief True if both handles refer to the same block.
-    [[nodiscard]] bool sameAs(const Block& other) const noexcept { return _control == other._control; }
-
-    /// @brief False for a moved-from handle.
-    explicit operator bool() const noexcept { return _control != nullptr; }
-
 private:
     friend struct detail::BlockAccess;
 
     struct Control
     {
-        template <typename... Args>
-        explicit Control(Args&&... args) : value(std::forward<Args>(args)...)
-        {}
+        explicit Control(T data) : value(std::move(data)) {}
 
         std::atomic<std::size_t> refs{1};
         T value;
@@ -112,6 +81,14 @@ private:
     {};
 
     Block(Adopt, Control* control) noexcept : _control(control) {}
+
+    /// True if this is the only handle to the block.
+    [[nodiscard]] bool unique() const noexcept
+    {
+        // Acquire pairs with the release in release(): whatever other handles read of the data
+        // happened before we may write to it.
+        return _control->refs.load(std::memory_order_acquire) == 1;
+    }
 
     void release() noexcept
     {

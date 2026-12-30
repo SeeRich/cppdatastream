@@ -12,9 +12,10 @@ namespace {
 std::string shape(const Pipeline& p)
 {
     std::string text;
-    for(const auto& node : p.snapshot().nodes) {
-        text += node.name + "@" + node.thread + ":";
-        for(const auto& edge : node.edges) text += edge.name + ",";
+    const auto snapshot = p.snapshot();
+    for(const auto& node : snapshot.nodes) {
+        text += node.name + "@" + snapshot.node(node.thread)->name + ":";
+        for(const auto& edge : node.edges) text += snapshot.node(edge.to)->name + ",";
         text += "\n";
     }
     return text;
@@ -568,7 +569,7 @@ TEST_CASE("edits keep the order and the queues of connections")
         std::vector<Edge> found;
         const auto snapshot = p.snapshot();
         for(const auto& edge : snapshot.node(id)->edges)
-            found.emplace_back(edge.name, edge.queue->capacity, edge.queue->lossy);
+            found.emplace_back(snapshot.node(edge.to)->name, edge.queue->capacity, edge.queue->lossy);
         return found;
     };
     const auto before = edges(input.id());

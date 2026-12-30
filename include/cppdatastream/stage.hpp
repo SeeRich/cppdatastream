@@ -22,10 +22,6 @@ enum class Flow
     End,
 };
 
-/// @brief The output type of a stage that only consumes.
-struct NoOutput
-{};
-
 template <typename T>
 class Output;
 
@@ -67,6 +63,10 @@ struct Edge
 };
 
 struct OutputAccess;
+
+/// The output type of a stage that only consumes.
+struct NoOutput
+{};
 
 template <typename S>
 struct StageTraits
@@ -121,9 +121,6 @@ public:
         }
     }
 
-    /// @brief False when nothing is connected, so a stage can skip work nobody will see.
-    [[nodiscard]] bool isConnected() const { return !_edges.empty(); }
-
 private:
     friend struct detail::OutputAccess;
 
@@ -166,6 +163,8 @@ concept Stage = std::move_constructible<S> &&
                     stage.process(std::move(block), out);
                 } || requires(S& stage, Block<typename S::In> block) { stage.process(std::move(block)); });
 
+namespace detail {
+
 template <typename T, typename F>
 struct SourceFn
 {
@@ -175,10 +174,12 @@ struct SourceFn
     Flow produce(Output<T>& out) { return f(out); }
 };
 
+}  // namespace detail
+
 /// @brief Makes a Source of `T` from a function called like produce().
 template <typename T, typename F>
     requires std::is_invocable_r_v<Flow, F&, Output<T>&>
-SourceFn<T, std::decay_t<F>> source(F&& f)
+detail::SourceFn<T, std::decay_t<F>> source(F&& f)
 {
     return {std::forward<F>(f)};
 }
@@ -197,25 +198,15 @@ struct Unwrap<Block<T>>
     using Type = T;
 };
 
-}  // namespace detail
-
 template <typename T, typename F>
 struct Map
 {
     using In = T;
-    using Out = typename detail::Unwrap<std::decay_t<std::invoke_result_t<F&, Block<T>>>>::Type;
+    using Out = typename Unwrap<std::decay_t<std::invoke_result_t<F&, Block<T>>>>::Type;
     F f;
 
     void process(Block<In> block, Output<Out>& out) { out.push(f(std::move(block))); }
 };
-
-/// @brief Makes a Stage from a function that turns each `Block<T>` into one new value or block.
-template <typename T, typename F>
-    requires std::invocable<F&, Block<T>>
-Map<T, std::decay_t<F>> map(F&& f)
-{
-    return {std::forward<F>(f)};
-}
 
 template <typename T, typename F>
 struct Sink
@@ -226,10 +217,20 @@ struct Sink
     void process(Block<In> block) { f(std::move(block)); }
 };
 
+}  // namespace detail
+
+/// @brief Makes a Stage from a function that turns each `Block<T>` into one new value or block.
+template <typename T, typename F>
+    requires std::invocable<F&, Block<T>>
+detail::Map<T, std::decay_t<F>> map(F&& f)
+{
+    return {std::forward<F>(f)};
+}
+
 /// @brief Makes a consuming Stage from a function that takes a `Block<T>`.
 template <typename T, typename F>
     requires std::invocable<F&, Block<T>>
-Sink<T, std::decay_t<F>> sink(F&& f)
+detail::Sink<T, std::decay_t<F>> sink(F&& f)
 {
     return {std::forward<F>(f)};
 }

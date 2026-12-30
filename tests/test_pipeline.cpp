@@ -102,11 +102,11 @@ TEST_CASE("every block is destroyed exactly once")
     };
     const auto destroyed = std::make_shared<std::atomic<int>>(0);
     Pipeline p;
-    auto input = p.inlet<Tracked>("in");
+    auto input = p.inlet<std::unique_ptr<Tracked>>("in");
     for(int i = 0; i < 3; ++i)
-        p.connect(input, p.stage("sink", sink<Tracked>([](Block<Tracked>) {})), Queue::blocking(4));
+        p.connect(input, p.stage("sink", sink<std::unique_ptr<Tracked>>([](auto) {})), Queue::blocking(4));
     p.start();
-    for(int i = 0; i < 10'000; ++i) REQUIRE(input.push(Block<Tracked>::make(destroyed)));
+    for(int i = 0; i < 10'000; ++i) REQUIRE(input.push(std::make_unique<Tracked>(destroyed)));
     input.finish();
     p.wait();
     CHECK(*destroyed == 10'000);
@@ -384,8 +384,6 @@ TEST_CASE("a source can push what it still holds at the end")
 
         Flow produce(Output<u64>& out) const
         {
-            if(!out.isConnected())
-                throw std::logic_error("not connected");
             out.push(1);
             return Flow::End;
         }
@@ -400,36 +398,6 @@ TEST_CASE("a source can push what it still holds at the end")
     p.start();
     p.wait();
     CHECK(p.remove(sink).seen == range(1, 2));
-}
-
-TEST_CASE("a stage can tell whether anybody listens")
-{
-    struct Probe : Hold
-    {
-        std::vector<bool> connected{};
-
-        void process(Block<u64> x, Output<u64>& out)
-        {
-            connected.push_back(out.isConnected());
-            Hold::process(std::move(x), out);
-        }
-    };
-    const Within limit(20s);
-    Pipeline p;
-    auto input = p.inlet<u64>("in");
-    const auto probe = p.inlineStage("probe", Probe{});
-    const auto sink = p.stage("sink", Collect{});
-    p.connect(input, probe);
-    p.start();
-    CHECK(input.push(0));
-    p.connect(probe, sink);
-    CHECK(input.push(1));
-    p.disconnect(probe, sink);
-    CHECK(input.push(2));
-    input.finish();
-    p.wait();
-    CHECK(p.remove(probe).connected == std::vector<bool>{false, true, false});
-    CHECK(p.remove(sink).seen == std::vector<u64>{1});
 }
 
 /// A hook with a signature nobody calls would be a silent mistake.
@@ -555,7 +523,7 @@ TEST_CASE("odd queue capacities do no harm")
     const auto sink = p.stage("sink", Collect{});
     const auto unlimited = std::numeric_limits<std::size_t>::max();
     CHECK_THROWS_AS(p.connect(src, sink, Queue::blocking(unlimited)), std::length_error);
-    p.connect(src, sink, Queue{.capacity = 0});
+    p.connect(src, sink, Queue::blocking(0));
     p.start();
     p.wait();
     CHECK(p.remove(sink).seen == range(0, 1'000));
